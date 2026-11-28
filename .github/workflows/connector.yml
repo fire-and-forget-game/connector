@@ -3,14 +3,16 @@ name: Connector
 on:
   push:
     branches: [main]
+    # Path filters are not evaluated for tag pushes, so a tag always releases.
+    tags: ['v*']
     paths:
       - 'connector/**'
-      - 'Makefile'
+      - '.goreleaser.yaml'
       - '.github/workflows/connector.yml'
   pull_request:
     paths:
       - 'connector/**'
-      - 'Makefile'
+      - '.goreleaser.yaml'
       - '.github/workflows/connector.yml'
   merge_group:
 
@@ -41,26 +43,72 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Vet
         run: go vet ./...
+      - name: Test
+        run: go test -race ./...
 
-  build:
-    name: Build connector binaries
+  # Branches and pull requests: build everything (binaries and the miner image)
+  # without publishing, and keep the binaries as a workflow artifact.
+  snapshot:
+    name: Build snapshot
     needs: verify
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: connector/go.mod
           cache-dependency-path: connector/go.sum
-      - name: Build binaries
-        run: make connector
-      - name: Upload binaries
-        uses: actions/upload-artifact@v7
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: '~> v2'
+          args: release --snapshot --clean
+      - uses: actions/upload-artifact@v7
         with:
           name: faf-connector
-          path: connector/dist/faf-connector-*
+          path: |
+            connector/dist/*/faf-connector*
+            connector/dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+
+  # v* tags: publish the GitHub release (binaries + SHA256SUMS) and
+  # ghcr.io/…/faf-miner:<version>, then attest the binaries' provenance.
+  release:
+    name: Publish release
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: connector/go.mod
+          cache-dependency-path: connector/go.sum
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: '~> v2'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: connector/dist/SHA256SUMS

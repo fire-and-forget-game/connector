@@ -1,0 +1,101 @@
+#!/bin/sh
+# Installs faf-connector from the GitHub releases (Linux, macOS, Git Bash/MSYS):
+#
+#   curl -fsSL https://fire-and-forget.app/connector | sh
+#
+# Environment:
+#   FAF_VERSION      release tag to install, e.g. v0.1.0 (default: latest)
+#   FAF_INSTALL_DIR  where to put the binary (default: /usr/local/bin if
+#                    writable, else ~/.local/bin)
+set -eu
+
+REPO=robinsmith-source/fire-and-forget
+
+say() { printf 'faf: %s\n' "$*" >&2; }
+fail() {
+	say "error: $*"
+	exit 1
+}
+
+download() { # url dest
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O "$2" "$1"
+	else
+		fail "needs curl or wget"
+	fi
+}
+
+sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | cut -d' ' -f1
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | cut -d' ' -f1
+	else
+		fail "needs sha256sum or shasum to verify the download"
+	fi
+}
+
+# Everything runs inside main, so a download cut off halfway executes nothing.
+main() {
+	case $(uname -s) in
+	Linux) os=linux ;;
+	Darwin) os=darwin ;;
+	MINGW* | MSYS* | CYGWIN*) os=windows ;;
+	*) fail "unsupported OS: $(uname -s) (Linux, macOS and Windows are supported)" ;;
+	esac
+	case $(uname -m) in
+	x86_64 | amd64) arch=amd64 ;;
+	aarch64 | arm64) arch=arm64 ;;
+	*) fail "unsupported architecture: $(uname -m) (amd64 and arm64 are supported)" ;;
+	esac
+	# A shell under Rosetta reports x86_64 on Apple silicon; take the native build.
+	if [ "$os" = darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+		arch=arm64
+	fi
+
+	ext=
+	[ "$os" = windows ] && ext=.exe
+	asset=faf-connector-$os-$arch$ext
+
+	version=${FAF_VERSION:-latest}
+	if [ "$version" = latest ]; then
+		base=https://github.com/$REPO/releases/latest/download
+	else
+		base=https://github.com/$REPO/releases/download/$version
+	fi
+
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT INT TERM
+
+	say "downloading $asset ($version)"
+	download "$base/$asset" "$tmp/$asset" || fail "could not download $base/$asset"
+	download "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "could not download $base/SHA256SUMS"
+
+	want=$(awk -v f="$asset" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
+	[ -n "$want" ] || fail "$asset is not listed in SHA256SUMS"
+	got=$(sha256 "$tmp/$asset")
+	[ "$got" = "$want" ] || fail "checksum mismatch for $asset (expected $want, got $got)"
+
+	if [ -n "${FAF_INSTALL_DIR:-}" ]; then
+		dir=$FAF_INSTALL_DIR
+	elif [ -w /usr/local/bin ]; then
+		dir=/usr/local/bin
+	else
+		dir=$HOME/.local/bin
+	fi
+	mkdir -p "$dir"
+	chmod 755 "$tmp/$asset"
+	mv -f "$tmp/$asset" "$dir/faf-connector$ext"
+
+	say "installed $("$dir/faf-connector$ext" --version 2>&1 || echo "$version") to $dir/faf-connector$ext"
+	case ":$PATH:" in
+	*":$dir:"*) ;;
+	*) say "$dir is not on your PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
+	esac
+	command -v kubectl >/dev/null 2>&1 || say "the connector also needs kubectl: https://kubernetes.io/docs/tasks/tools/"
+	say "next: run the faf-connector command shown in the game"
+}
+
+main "$@"

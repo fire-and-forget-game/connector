@@ -1,30 +1,27 @@
-// faf-connector: dials the Fire & Forget backend and manages the Kubernetes
-// clusters that act as battleships.
+// faf-connector runs a Fire & Forget fleet from the player's machine: it dials
+// the backend and drives the fleet's Kubernetes cluster with the player's own
+// credentials, so neither the backend nor anything in the cluster ever sees
+// them. Every ship is a Deployment whose pods carry the faf-miner.
 //
-//	--mode dock  runs on your own machine: creates one k3d cluster per ship the
-//	             backend assigns and deletes it when the ship is sunk.
-//	--mode self  runs on a ship's own VM (started by cloud-init): reports the
-//	             local k3s as ready and answers diagnostics.
+//	faf-connector --server URL --token TOKEN            a new k3d cluster
+//	faf-connector ... --eks [--region R]                a new EKS Auto Mode cluster (eksctl)
+//	faf-connector ... --context NAME [--ships ns/name]  an existing cluster: picked
+//	                                                    Deployments get a miner sidecar
 //
-// Both modes mine tokens by solving the backend's proof-of-work challenges.
-// Wire protocol: server/src/tunnel/protocol.ts.
+// Clusters made for the fleet are deleted after the game; on an existing
+// cluster the picked Deployments are restored. Wire protocol:
+// src/server/modules/tunnel/model.ts.
 package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"log"
-	"math/bits"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,7 +30,17 @@ import (
 	"github.com/coder/websocket"
 )
 
-const version = "0.1.0"
+// version is set by GoReleaser (.goreleaser.yaml). A release runs the miner
+// image of its own version; dev and snapshot builds run the latest release.
+var version = "dev"
+
+func defaultMinerImage() string {
+	tag := version
+	if version == "dev" || strings.Contains(version, "-dev.") {
+		tag = "latest"
+	}
+	return "ghcr.io/robinsmith-source/faf-miner:" + tag
+}
 
 type inbound struct {
 	Type              string   `json:"type"`
@@ -51,39 +58,51 @@ type inbound struct {
 }
 
 type config struct {
-	mode, server, token, dockID string
-	maxParallel                 int
+	server, token, dockID string
+	// driver tells the backend what runs the fleet: k3d, eks or kubernetes.
+	driver string
+	kube   *kube
 }
 
 func main() {
-	var c config
-	flag.StringVar(&c.mode, "mode", "dock", "dock (homelab) or self (runs on the ship's own server)")
-	flag.StringVar(&c.server, "server", os.Getenv("FAF_SERVER"), "backend tunnel URL, e.g. ws://host:8080/tunnel")
-	flag.StringVar(&c.token, "token", os.Getenv("FAF_TOKEN"), "connector token")
-	flag.StringVar(&c.dockID, "dock-id", "", "stable id for this dock (default: hostname)")
-	flag.IntVar(&c.maxParallel, "parallel", 2, "clusters created at once in dock mode")
+	var (
+		c     config
+		local localOptions
+	)
+	flag.StringVar(&c.server, "server", os.Getenv("FAF_SERVER"), "backend tunnel URL, e.g. wss://fire-and-forget.app/tunnel")
+	flag.StringVar(&c.token, "token", os.Getenv("FAF_TOKEN"), "fleet token shown in the game")
+	flag.StringVar(&local.kubeContext, "context", "", "attach to this existing kubectl context instead of creating a cluster")
+	flag.StringVar(&local.ships, "ships", "", "with --context: deployments that become ships (namespace/name,...), instead of asking")
+	flag.BoolVar(&local.eks, "eks", false, "create an EKS Auto Mode cluster with eksctl and your AWS credentials instead of k3d")
+	flag.StringVar(&local.region, "region", os.Getenv("AWS_REGION"), "with --eks: AWS region (default: your AWS config)")
+	flag.StringVar(&local.minerImage, "miner-image", defaultMinerImage(), "image of the faf-miner the ships run")
+	flag.BoolVar(&local.keep, "keep", false, "keep the fleet's cluster (or your picked workloads' changes) when the connector stops")
+	flag.BoolVar(&local.importImgs, "import", false, "k3d only: import a locally built miner image instead of pulling it")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
-	if m := os.Getenv("FAF_MODE"); m != "" && !flagSet("mode") {
-		c.mode = m
+	if *showVersion {
+		log.SetFlags(0)
+		log.Println(version)
+		return
 	}
-	if c.server == "" || c.token == "" || (c.mode != "dock" && c.mode != "self") {
+	if c.server == "" || c.token == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if c.dockID == "" {
-		c.dockID, _ = os.Hostname()
-	}
-	setupToolEnv()
-	if c.mode == "dock" {
-		for _, t := range []string{"k3d", "kubectl"} {
-			if _, err := exec.LookPath(t); err != nil {
-				log.Fatalf("%s not found in PATH (dock mode needs k3d and kubectl)", t)
-			}
-		}
+	if local.eks && local.kubeContext != "" {
+		log.Fatal("--eks creates a cluster and --context uses an existing one; pick one")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if err := runLocal(ctx, c, local); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// runAgent keeps the tunnel up until the backend ends the game (it then
+// revokes the fleet's token) or the connector is stopped.
+func runAgent(ctx context.Context, c config) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -93,7 +112,8 @@ func main() {
 		}
 		var fatal *fatalError
 		if errors.As(err, &fatal) {
-			log.Fatalf("rejected by backend: %v", fatal)
+			log.Printf("the backend ended this fleet: %v", fatal)
+			return
 		}
 		if time.Since(start) > 30*time.Second {
 			backoff = time.Second
@@ -105,62 +125,36 @@ func main() {
 		}
 		backoff = min(backoff*2, 30*time.Second)
 	}
-	log.Println("stopped. Clusters keep running; the backend removes them when ships sink.")
-}
-
-func flagSet(name string) bool {
-	set := false
-	flag.Visit(func(f *flag.Flag) { set = set || f.Name == name })
-	return set
 }
 
 type fatalError struct{ msg string }
 
 func (e *fatalError) Error() string { return e.msg }
 
-// setupToolEnv makes k3d/kubectl usable for a normal user: finds ~/.local/bin
-// installs and, for rootless podman, the docker-compatible socket.
-func setupToolEnv() {
-	if home, err := os.UserHomeDir(); err == nil {
-		os.Setenv("PATH", filepath.Join(home, ".local/bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	}
-	if os.Getenv("DOCKER_HOST") == "" {
-		sock := fmt.Sprintf("/run/user/%d/podman/podman.sock", os.Getuid())
-		if _, err := os.Stat(sock); err == nil {
-			os.Setenv("DOCKER_HOST", "unix://"+sock)
-		}
-	}
-	if h := os.Getenv("DOCKER_HOST"); os.Getenv("DOCKER_SOCK") == "" && strings.HasPrefix(h, "unix://") {
-		os.Setenv("DOCKER_SOCK", strings.TrimPrefix(h, "unix://"))
-	}
-	if os.Getenv("KUBECONFIG") == "" {
-		if _, err := os.Stat("/etc/rancher/k3s/k3s.yaml"); err == nil {
-			os.Setenv("KUBECONFIG", "/etc/rancher/k3s/k3s.yaml")
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 
 type ship struct {
-	id, cluster string
-	cancel      context.CancelFunc
+	id     string
+	target shipTarget
+	cancel context.CancelFunc
 }
 
 type session struct {
-	cfg    config
-	conn   *websocket.Conn
-	wmu    sync.Mutex
-	mu     sync.Mutex
-	ships  map[string]*ship
-	sem    chan struct{}
+	cfg   config
+	conn  *websocket.Conn
+	wmu   sync.Mutex
+	mu    sync.Mutex
+	ships map[string]*ship
+	// queues run each ship's provision and destroy one after another, in the
+	// order they arrived, while different ships proceed in parallel.
+	queues map[string]chan func()
 	every  time.Duration
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
 func newSession(c config) *session {
-	return &session{cfg: c, ships: map[string]*ship{}, sem: make(chan struct{}, c.maxParallel), every: 10 * time.Second}
+	return &session{cfg: c, ships: map[string]*ship{}, queues: map[string]chan func(){}, every: 10 * time.Second}
 }
 
 func (s *session) send(v map[string]any) {
@@ -186,15 +180,11 @@ func (s *session) run(parent context.Context) error {
 	defer conn.CloseNow()
 
 	host, _ := os.Hostname()
-	hello := map[string]any{
-		"type": "hello", "token": s.cfg.token, "mode": s.cfg.mode, "dockId": s.cfg.dockID, "driver": "k3d",
+	s.send(map[string]any{
+		"type": "hello", "token": s.cfg.token, "mode": "dock", "dockId": s.cfg.dockID, "driver": s.cfg.driver,
 		"host": map[string]any{"hostname": host, "os": runtime.GOOS, "arch": runtime.GOARCH, "cpus": runtime.NumCPU(), "version": version},
-	}
-	if s.cfg.mode == "self" {
-		hello["driver"] = "k3s"
-	}
-	s.send(hello)
-	log.Printf("connected to %s as %s (%s)", s.cfg.server, s.cfg.mode, s.cfg.dockID)
+	})
+	log.Printf("connected to %s as %s", s.cfg.server, s.cfg.dockID)
 
 	for {
 		_, data, err := conn.Read(s.ctx)
@@ -210,19 +200,13 @@ func (s *session) run(parent context.Context) error {
 			if m.StatusIntervalSec > 0 {
 				s.every = time.Duration(m.StatusIntervalSec) * time.Second
 			}
-			if s.cfg.mode == "self" && len(m.Ships) > 0 {
-				s.startShip(m.Ships[0], "")
-			}
 			log.Printf("welcome: %d ship(s) known to the backend", len(m.Ships))
 		case "provision":
-			go s.provision(m.ShipID, m.Name)
+			s.inOrder(m.ShipID, func() { s.provision(m.ShipID, m.Name) })
 		case "destroy":
-			go s.destroy(m.ShipID, m.Name)
+			s.inOrder(m.ShipID, func() { s.destroy(m.ShipID, m.Name) })
 		case "challenge":
-			go func() {
-				nonce := solve(m.Seed, m.Difficulty)
-				s.send(map[string]any{"type": "solution", "shipId": m.ShipID, "challengeId": m.ChallengeID, "nonce": nonce})
-			}()
+			go s.mine(m)
 		case "probe":
 			go s.probe(m)
 		case "shutdown":
@@ -240,29 +224,47 @@ func (s *session) run(parent context.Context) error {
 // ---------------------------------------------------------------------------
 // Ships
 
-func clusterContext(name string) string { return "k3d-" + name }
+// inOrder queues work for one ship. Without it a destroy could overtake the
+// provision before it, and the sunk ship would be created afterwards.
+func (s *session) inOrder(shipID string, work func()) {
+	s.mu.Lock()
+	q := s.queues[shipID]
+	if q == nil {
+		q = make(chan func(), 16)
+		s.queues[shipID] = q
+		go func() {
+			for {
+				select {
+				case <-s.ctx.Done():
+					return
+				case w := <-q:
+					w()
+				}
+			}
+		}()
+	}
+	s.mu.Unlock()
+	select {
+	case q <- work:
+	case <-s.ctx.Done():
+	}
+}
 
 func (s *session) provision(shipID, name string) {
-	s.sem <- struct{}{}
-	defer func() { <-s.sem }()
-
-	s.mu.Lock()
-	_, known := s.ships[shipID]
-	s.mu.Unlock()
-	if !known {
-		log.Printf("[%s] creating k3d cluster (real k3s node, takes ~15s)", name)
-		out, err := run(s.ctx, 4*time.Minute, "k3d", "cluster", "create", name, "--no-lb", "--wait", "--timeout", "200s",
-			"--k3s-arg", "--disable=traefik@server:0",
-			// Lets the kubelet start inside rootless containers; harmless otherwise.
-			"--k3s-arg", "--kubelet-arg=feature-gates=KubeletInUserNamespace=true@server:0")
-		if err != nil && !strings.Contains(out, "already exists") {
-			_, _ = run(s.ctx, time.Minute, "k3d", "cluster", "delete", name)
-			s.send(map[string]any{"type": "provisioned", "shipId": shipID, "ok": false, "error": lastLine(out, err)})
-			return
-		}
+	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+	t, err := s.cfg.kube.createShip(ctx, shipID, name)
+	cancel()
+	if err != nil {
+		s.send(map[string]any{"type": "provisioned", "shipId": shipID, "ok": false, "error": truncate(err.Error())})
+		return
 	}
-	s.send(map[string]any{"type": "provisioned", "shipId": shipID, "ok": true, "detail": name})
-	s.startShip(shipID, name)
+	if t.attached {
+		log.Printf("[%s] ship %s: miner sidecar injected", t, name)
+	} else {
+		log.Printf("[%s] ship %s: miner deployment created", t, name)
+	}
+	s.send(map[string]any{"type": "provisioned", "shipId": shipID, "ok": true, "detail": t.String()})
+	s.watchShip(shipID, t)
 }
 
 func (s *session) destroy(shipID, name string) {
@@ -273,26 +275,25 @@ func (s *session) destroy(shipID, name string) {
 	if sh != nil {
 		sh.cancel()
 	}
-	if name != "" {
-		log.Printf("[%s] ship sunk, deleting cluster", name)
-		// k3d exits 0 when the cluster is already gone.
-		if out, err := run(s.ctx, 3*time.Minute, "k3d", "cluster", "delete", name); err != nil {
-			s.send(map[string]any{"type": "destroyed", "shipId": shipID, "ok": false, "error": lastLine(out, err)})
-			return
-		}
+	log.Printf("ship %s sunk", name)
+	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+	err := s.cfg.kube.sinkShip(ctx, shipID, name)
+	cancel()
+	if err != nil {
+		s.send(map[string]any{"type": "destroyed", "shipId": shipID, "ok": false, "error": truncate(err.Error())})
+		return
 	}
 	s.send(map[string]any{"type": "destroyed", "shipId": shipID, "ok": true})
 }
 
-// startShip begins reporting readiness for a ship's cluster.
-func (s *session) startShip(shipID, cluster string) {
+// watchShip reports whenever the ship starts or stops having a ready miner.
+func (s *session) watchShip(shipID string, t shipTarget) {
 	s.mu.Lock()
 	if old := s.ships[shipID]; old != nil {
 		old.cancel()
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	sh := &ship{id: shipID, cluster: cluster, cancel: cancel}
-	s.ships[shipID] = sh
+	s.ships[shipID] = &ship{id: shipID, target: t, cancel: cancel}
 	s.mu.Unlock()
 
 	go func() {
@@ -300,7 +301,9 @@ func (s *session) startShip(shipID, cluster string) {
 		ticker := time.NewTicker(s.every)
 		defer ticker.Stop()
 		for {
-			ready, detail := s.ready(ctx, cluster)
+			rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+			ready, detail := s.cfg.kube.shipReady(rctx, t)
+			rcancel()
 			if ctx.Err() != nil {
 				return
 			}
@@ -317,87 +320,49 @@ func (s *session) startShip(shipID, cluster string) {
 	}()
 }
 
-func (s *session) kubectl(cluster string, args ...string) []string {
-	if cluster == "" {
-		return args
+func (s *session) shipTarget(shipID string) (shipTarget, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sh := s.ships[shipID]; sh != nil {
+		return sh.target, true
 	}
-	return append([]string{"--context", clusterContext(cluster)}, args...)
-}
-
-func (s *session) ready(ctx context.Context, cluster string) (bool, string) {
-	args := s.kubectl(cluster, "get", "nodes", "--request-timeout=4s", "-o",
-		`jsonpath={range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}`)
-	out, err := run(ctx, 10*time.Second, "kubectl", args...)
-	if err != nil {
-		return false, lastLine(out, err)
-	}
-	nodes := strings.Fields(out)
-	for _, n := range nodes {
-		if !strings.HasSuffix(n, "=True") {
-			return false, "node not ready"
-		}
-	}
-	return len(nodes) > 0, fmt.Sprintf("%d node(s) Ready", len(nodes))
+	return shipTarget{}, false
 }
 
 func (s *session) probe(m inbound) {
-	s.mu.Lock()
-	sh := s.ships[m.ShipID]
-	s.mu.Unlock()
-	if sh == nil {
+	t, ok := s.shipTarget(m.ShipID)
+	if !ok {
 		s.send(map[string]any{"type": "probeResult", "reqId": m.ReqID, "ok": false, "output": "unknown ship"})
 		return
 	}
-	var out strings.Builder
-	ok := true
-	for _, cmd := range [][]string{{"get", "nodes", "-o", "wide"}, {"get", "pods", "-A"}} {
-		args := s.kubectl(sh.cluster, cmd...)
-		res, err := run(s.ctx, 15*time.Second, "kubectl", args...)
-		fmt.Fprintf(&out, "$ kubectl %s\n%s\n", strings.Join(args, " "), strings.TrimRight(res, "\n"))
-		if err != nil {
-			ok = false
-		}
-	}
-	s.send(map[string]any{"type": "probeResult", "reqId": m.ReqID, "ok": ok, "output": out.String()})
-}
-
-// ---------------------------------------------------------------------------
-
-func run(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
-	return string(out), err
+	out, healthy := s.cfg.kube.describe(ctx, t)
+	s.send(map[string]any{"type": "probeResult", "reqId": m.ReqID, "ok": healthy, "output": out})
 }
 
-func lastLine(out string, err error) string {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	l := lines[len(lines)-1]
-	if strings.TrimSpace(l) == "" && err != nil {
-		l = err.Error()
+// mine hands a challenge to the ship's miner sidecar and relays its answer.
+func (s *session) mine(m inbound) {
+	t, ok := s.shipTarget(m.ShipID)
+	if !ok {
+		return
 	}
-	if len(l) > 300 {
-		l = l[:300]
+	// The backend drops unanswered challenges after a minute.
+	ctx, cancel := context.WithTimeout(s.ctx, 65*time.Second)
+	defer cancel()
+	nonce, err := s.cfg.kube.solve(ctx, t, m.Seed, m.Difficulty)
+	if err != nil {
+		log.Printf("[%s] miner: %v", t, err)
+		return
 	}
-	return l
+	if nonce != "" {
+		s.send(map[string]any{"type": "solution", "shipId": m.ShipID, "challengeId": m.ChallengeID, "nonce": nonce})
+	}
 }
 
-// solve finds a nonce so sha256("seed:nonce") has `difficulty` leading zero bits.
-func solve(seed string, difficulty int) string {
-	prefix := []byte(seed + ":")
-	for n := uint64(0); ; n++ {
-		sum := sha256.Sum256(strconv.AppendUint(append([]byte(nil), prefix...), n, 10))
-		zeros := 0
-		for _, b := range sum {
-			if b == 0 {
-				zeros += 8
-				continue
-			}
-			zeros += bits.LeadingZeros8(b)
-			break
-		}
-		if zeros >= difficulty {
-			return strconv.FormatUint(n, 10)
-		}
+func truncate(msg string) string {
+	if len(msg) > 300 {
+		return msg[:300]
 	}
+	return msg
 }

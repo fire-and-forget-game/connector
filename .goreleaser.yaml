@@ -1,0 +1,65 @@
+# Builds the connector binaries and the faf-miner image from connector/.
+#   goreleaser build --snapshot --clean --single-target   # just your platform
+#   goreleaser release --snapshot --clean                  # everything, no publish
+# Pushing a v* tag publishes both from CI (.github/workflows/connector.yml), so a
+# connector vX.Y.Z always runs the faf-miner:X.Y.Z built from the same commit.
+version: 2
+project_name: faf-connector
+# Not ./dist: that is the app build, and --clean would wipe it.
+dist: connector/dist
+
+builds:
+  - id: connector
+    dir: connector
+    main: .
+    binary: faf-connector
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ['-s -w -X main.version={{ .Version }}']
+    mod_timestamp: '{{ .CommitTimestamp }}'
+  # Only for the image below (ko reuses these settings); not released as files.
+  - id: miner
+    dir: connector
+    main: ./miner
+    binary: faf-miner
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ['-s -w']
+    mod_timestamp: '{{ .CommitTimestamp }}'
+
+archives:
+  # Plain binaries keep stable download links:
+  # releases/latest/download/faf-connector-linux-amd64
+  - ids: [connector]
+    formats: [binary]
+    name_template: '{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}'
+
+checksum:
+  name_template: SHA256SUMS
+
+kos:
+  - id: miner
+    build: miner
+    working_dir: connector
+    main: ./miner
+    repositories: [ghcr.io/robinsmith-source/faf-miner]
+    platforms: [linux/amd64, linux/arm64]
+    tags: ['{{ .Version }}', latest]
+    bare: true
+    sbom: spdx
+    labels:
+      org.opencontainers.image.source: https://github.com/robinsmith-source/fire-and-forget
+      org.opencontainers.image.description: Fire & Forget proof-of-work miner for ship pods
+
+snapshot:
+  version_template: '{{ incpatch .Version }}-dev.{{ .ShortCommit }}'
+
+changelog:
+  use: github-native
+
+release:
+  name_template: Connector {{ .Version }}
