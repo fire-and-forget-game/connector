@@ -1,0 +1,66 @@
+name: Connector
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'connector/**'
+      - 'Makefile'
+      - '.github/workflows/connector.yml'
+  pull_request:
+    paths:
+      - 'connector/**'
+      - 'Makefile'
+      - '.github/workflows/connector.yml'
+  merge_group:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify connector
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: connector
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: connector/go.mod
+          cache-dependency-path: connector/go.sum
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+
+  build:
+    name: Build connector binaries
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: connector/go.mod
+          cache-dependency-path: connector/go.sum
+      - name: Build binaries
+        run: make connector
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: faf-connector
+          path: connector/dist/faf-connector-*
+          if-no-files-found: error
+          retention-days: 14
