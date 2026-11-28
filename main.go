@@ -201,6 +201,8 @@ func (s *session) run(parent context.Context) error {
 				s.every = time.Duration(m.StatusIntervalSec) * time.Second
 			}
 			log.Printf("welcome: %d ship(s) known to the backend", len(m.Ships))
+			// The Kubernetes proxy is running and the connector can host ships.
+			s.send(map[string]any{"type": "ready"})
 		case "provision":
 			s.inOrder(m.ShipID, func() { s.provision(m.ShipID, m.Name) })
 		case "destroy":
