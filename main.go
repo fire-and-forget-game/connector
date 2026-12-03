@@ -3,10 +3,13 @@
 // credentials, so neither the backend nor anything in the cluster ever sees
 // them. Every ship is a Deployment whose pods carry the faf-miner.
 //
-//	faf-connector --server URL --token TOKEN            a new k3d cluster
+//	faf-connector --server URL                          a new k3d cluster
 //	faf-connector ... --eks [--region R]                a new EKS Auto Mode cluster (eksctl)
 //	faf-connector ... --context NAME [--ships ns/name]  an existing cluster: picked
 //	                                                    Deployments get a miner sidecar
+//
+// The connector asks for the pairing code, or reads it from FAF_TOKEN or a
+// pipe, so it stays out of the process list and the shell history.
 //
 // Clusters made for the fleet are deleted after the game; on an existing
 // cluster the picked Deployments are restored. Wire protocol:
@@ -14,10 +17,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -33,6 +39,9 @@ import (
 // version is set by GoReleaser (.goreleaser.yaml). A release runs the miner
 // image of its own version; dev and snapshot builds run the latest release.
 var version = "dev"
+
+// stdin is shared by every prompt, so input one buffers is not lost to the next.
+var stdin = bufio.NewReader(os.Stdin)
 
 func defaultMinerImage() string {
 	tag := version
@@ -70,7 +79,7 @@ func main() {
 		local localOptions
 	)
 	flag.StringVar(&c.server, "server", os.Getenv("FAF_SERVER"), "backend tunnel URL, e.g. wss://fire-and-forget.app/tunnel")
-	flag.StringVar(&c.token, "token", os.Getenv("FAF_TOKEN"), "fleet token shown in the game")
+	flag.StringVar(&c.token, "token", os.Getenv("FAF_TOKEN"), "pairing code shown in the game (default: $FAF_TOKEN, else asked for); other users can read it with ps")
 	flag.StringVar(&local.kubeContext, "context", "", "attach to this existing kubectl context instead of creating a cluster")
 	flag.StringVar(&local.ships, "ships", "", "with --context: deployments that become ships (namespace/name,...), instead of asking")
 	flag.BoolVar(&local.eks, "eks", false, "create an EKS Auto Mode cluster with eksctl and your AWS credentials instead of k3d")
@@ -85,12 +94,29 @@ func main() {
 		log.Println(version)
 		return
 	}
-	if c.server == "" || c.token == "" {
+	if c.server == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
 	if local.eks && local.kubeContext != "" {
 		log.Fatal("--eks creates a cluster and --context uses an existing one; pick one")
+	}
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "token" {
+			log.Print("warning: other users on this machine can read --token with ps; leave it out to be asked for the code, or set FAF_TOKEN")
+		}
+	})
+	if c.token == "" {
+		// Even without a terminal: mintty (Git Bash) passes stdin as a pipe.
+		fmt.Fprint(os.Stderr, "Pairing code: ")
+		var err error
+		c.token, err = readToken(stdin)
+		if !isTerminal(os.Stdin) {
+			fmt.Fprintln(os.Stderr)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -98,6 +124,18 @@ func main() {
 	if err := runLocal(ctx, c, local); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// readToken reads the pairing code from the first line of in.
+func readToken(in *bufio.Reader) (string, error) {
+	line, err := in.ReadString('\n')
+	if token := strings.TrimSpace(line); token != "" {
+		return token, nil
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return "", errors.New("no pairing code: enter the one the game shows, or set FAF_TOKEN")
 }
 
 // runAgent keeps the tunnel up until the backend ends the game (it then

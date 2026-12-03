@@ -107,7 +107,7 @@ func runLocal(ctx context.Context, c config, o localOptions) error {
 		if o.ships == "" && !isTerminal(os.Stdin) {
 			return errors.New("pass --ships namespace/name,... to pick the ships without a terminal")
 		}
-		picks, err := chooseWorkloads(ctx, o.kubeContext, fleet, o.ships, os.Stdin)
+		picks, err := chooseWorkloads(ctx, o.kubeContext, fleet, o.ships, stdin)
 		if err != nil {
 			return err
 		}
