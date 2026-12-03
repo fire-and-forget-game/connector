@@ -3,17 +3,8 @@ name: Connector
 on:
   push:
     branches: [main]
-    # Path filters are not evaluated for tag pushes, so a tag always releases.
     tags: ['v*']
-    paths:
-      - 'connector/**'
-      - '.goreleaser.yaml'
-      - '.github/workflows/connector.yml'
   pull_request:
-    paths:
-      - 'connector/**'
-      - '.goreleaser.yaml'
-      - '.github/workflows/connector.yml'
   merge_group:
 
 concurrency:
@@ -28,17 +19,14 @@ jobs:
     name: Verify connector
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: connector
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: connector/go.mod
-          cache-dependency-path: connector/go.sum
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
       - name: Vet
@@ -61,8 +49,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: connector/go.mod
-          cache-dependency-path: connector/go.sum
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: '~> v2'
@@ -71,8 +59,8 @@ jobs:
         with:
           name: faf-connector
           path: |
-            connector/dist/*/faf-connector*
-            connector/dist/SHA256SUMS
+            dist/*/faf-connector*
+            dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
 
@@ -96,8 +84,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: connector/go.mod
-          cache-dependency-path: connector/go.sum
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -113,4 +101,4 @@ jobs:
       # written to dist/ under them, so attest the names and digests of SHA256SUMS.
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-checksums: connector/dist/SHA256SUMS
+          subject-checksums: dist/SHA256SUMS

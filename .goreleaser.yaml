@@ -1,16 +1,13 @@
-# Builds the connector binaries and the faf-miner image from connector/.
+# Builds the connector binaries and the faf-miner image.
 #   goreleaser build --snapshot --clean --single-target   # just your platform
 #   goreleaser release --snapshot --clean                  # everything, no publish
 # Pushing a v* tag publishes both from CI (.github/workflows/connector.yml), so a
 # connector vX.Y.Z always runs the faf-miner:X.Y.Z built from the same commit.
 version: 2
 project_name: faf-connector
-# Not ./dist: that is the app build, and --clean would wipe it.
-dist: connector/dist
 
 builds:
   - id: connector
-    dir: connector
     main: .
     binary: faf-connector
     env: [CGO_ENABLED=0]
@@ -21,7 +18,6 @@ builds:
     mod_timestamp: '{{ .CommitTimestamp }}'
   # Only for the image below (ko reuses these settings); not released as files.
   - id: miner
-    dir: connector
     main: ./miner
     binary: faf-miner
     env: [CGO_ENABLED=0]
@@ -44,7 +40,6 @@ checksum:
 kos:
   - id: miner
     build: miner
-    working_dir: connector
     main: ./miner
     repositories: [ghcr.io/robinsmith-source/faf-miner]
     platforms: [linux/amd64, linux/arm64]
