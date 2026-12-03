@@ -11,7 +11,7 @@
   $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is slow with the progress bar
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-  $repo = 'robinsmith-source/fire-and-forget'
+  $repo = 'fire-and-forget-game/connector'
 
   # A 32-bit or emulated shell reports its own architecture; prefer the machine's.
   $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }

@@ -53,7 +53,7 @@ func defaultMinerImage() string {
 	if version == "dev" || strings.Contains(version, "-dev.") {
 		tag = "latest"
 	}
-	return "ghcr.io/robinsmith-source/faf-miner:" + tag
+	return "ghcr.io/fire-and-forget-game/faf-miner:" + tag
 }
 
 type inbound struct {

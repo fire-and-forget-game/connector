@@ -48,9 +48,9 @@ func TestTargetSelector(t *testing.T) {
 func TestDefaultMinerImage(t *testing.T) {
 	defer func(v string) { version = v }(version)
 	for v, want := range map[string]string{
-		"1.2.3":             "ghcr.io/robinsmith-source/faf-miner:1.2.3",
-		"dev":               "ghcr.io/robinsmith-source/faf-miner:latest",
-		"0.0.1-dev.7673f7e": "ghcr.io/robinsmith-source/faf-miner:latest",
+		"1.2.3":             "ghcr.io/fire-and-forget-game/faf-miner:1.2.3",
+		"dev":               "ghcr.io/fire-and-forget-game/faf-miner:latest",
+		"0.0.1-dev.7673f7e": "ghcr.io/fire-and-forget-game/faf-miner:latest",
 	} {
 		version = v
 		if got := defaultMinerImage(); got != want {

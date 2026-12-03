@@ -9,7 +9,7 @@
 #                    writable, else ~/.local/bin)
 set -eu
 
-REPO=robinsmith-source/fire-and-forget
+REPO=fire-and-forget-game/connector
 
 say() { printf 'faf: %s\n' "$*" >&2; }
 fail() {

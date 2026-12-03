@@ -41,13 +41,13 @@ kos:
   - id: miner
     build: miner
     main: ./miner
-    repositories: [ghcr.io/robinsmith-source/faf-miner]
+    repositories: [ghcr.io/fire-and-forget-game/faf-miner]
     platforms: [linux/amd64, linux/arm64]
     tags: ['{{ .Version }}', latest]
     bare: true
     sbom: spdx
     labels:
-      org.opencontainers.image.source: https://github.com/robinsmith-source/fire-and-forget
+      org.opencontainers.image.source: https://github.com/fire-and-forget-game/connector
       org.opencontainers.image.description: Fire & Forget proof-of-work miner for ship pods
 
 snapshot:

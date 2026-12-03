@@ -1,4 +1,4 @@
-module github.com/fire-and-forget/connector
+module github.com/fire-and-forget-game/connector
 
 go 1.26.0
 

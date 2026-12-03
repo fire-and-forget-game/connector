@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fire-and-forget/connector/pow"
+	"github.com/fire-and-forget-game/connector/pow"
 )
 
 const (
