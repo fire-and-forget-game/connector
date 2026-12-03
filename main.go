@@ -37,6 +37,7 @@ import (
 	"syscall"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"github.com/coder/websocket"
 )
@@ -69,6 +70,7 @@ type inbound struct {
 	Label             string   `json:"label"`
 	Length            int      `json:"length"`
 	Hits              int      `json:"hits"`
+	Window            string   `json:"window"`
 	Reason            string   `json:"reason"`
 	Message           string   `json:"message"`
 	Fatal             bool     `json:"fatal"`
@@ -83,7 +85,18 @@ type config struct {
 	notify func(any)
 }
 
-func main() {
+// Exit codes: 0 done, 1 failed, 2 wrong usage, 130 quit during the setup.
+const (
+	exitFailed  = 1
+	exitUsage   = 2
+	exitAborted = 130
+)
+
+func main() { os.Exit(runMain()) }
+
+// runMain is main with deferred calls that run: os.Exit skips them, so only
+// main exits.
+func runMain() int {
 	var (
 		c     config
 		local localOptions
@@ -103,10 +116,11 @@ func main() {
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
-		return
+		return 0
 	}
 	if local.eks && local.existing() {
-		log.Fatal("--eks creates a cluster and --context/--kubeconfig use an existing one; pick one")
+		fmt.Fprintln(flag.CommandLine.Output(), "--eks creates a cluster and --context/--kubeconfig use an existing one; pick one")
+		return exitUsage
 	}
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "token" {
@@ -117,15 +131,18 @@ func main() {
 	interactive := !*plain && isTerminal(os.Stdin) && isTerminal(os.Stdout)
 	if interactive {
 		if err := runWizard(&c, &local); err != nil {
-			if errors.Is(err, huh.ErrUserAborted) {
-				os.Exit(130)
+			// Ctrl-C in a form aborts it; in a spinner (listing deployments,
+			// ...) it interrupts the program. Both mean the player quit.
+			if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, tea.ErrInterrupted) {
+				return exitAborted
 			}
-			log.Fatal(err)
+			log.Print(err)
+			return exitFailed
 		}
 	} else {
 		if c.server == "" {
 			flag.Usage()
-			os.Exit(2)
+			return exitUsage
 		}
 		if c.token == "" {
 			// Even without a terminal: mintty (Git Bash) passes stdin as a pipe.
@@ -136,7 +153,8 @@ func main() {
 				fmt.Fprintln(os.Stderr)
 			}
 			if err != nil {
-				log.Fatal(err)
+				log.Print(err)
+				return exitFailed
 			}
 		}
 	}
@@ -145,8 +163,13 @@ func main() {
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
 	go func() {
-		<-sigs
+		select {
+		case <-sigs:
+		case <-ctx.Done():
+			return
+		}
 		// Cleaning up can take minutes (an EKS cluster). Handing the signals back
 		// lets a second Ctrl-C quit right away.
 		signal.Stop(sigs)
@@ -160,8 +183,10 @@ func main() {
 		err = runLocal(ctx, c, local)
 	}
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return exitFailed
 	}
+	return 0
 }
 
 // readToken reads the pairing code from the first line of in.
@@ -186,8 +211,7 @@ func runAgent(ctx context.Context, c config) {
 		if ctx.Err() != nil {
 			break
 		}
-		var fatal *fatalError
-		if errors.As(err, &fatal) {
+		if fatal, ok := errors.AsType[*fatalError](err); ok {
 			log.Printf("the backend ended this fleet: %v", fatal)
 			c.emit(connEvent{connEnded, fatal.Error()})
 			return
@@ -261,11 +285,19 @@ func (s *session) run(parent context.Context) error {
 	conn, _, err := websocket.Dial(dctx, s.cfg.server, nil)
 	dcancel()
 	if err != nil {
-		return err
+		return fmt.Errorf("connecting to %s: %w", s.cfg.server, err)
 	}
 	conn.SetReadLimit(256 * 1024)
 	s.conn = conn
 	defer conn.CloseNow()
+	// Stopping the connector closes the connection with a close handshake, so
+	// the backend sees a goodbye rather than a dropped connection. That also
+	// ends the read below, which must not watch the context itself: cancelling
+	// a read drops the connection.
+	stopClosing := context.AfterFunc(parent, func() {
+		_ = conn.Close(websocket.StatusNormalClosure, "connector stopped")
+	})
+	defer stopClosing()
 
 	host, _ := os.Hostname()
 	s.send(map[string]any{
@@ -276,44 +308,57 @@ func (s *session) run(parent context.Context) error {
 	s.cfg.emit(connEvent{connConnected, s.cfg.server})
 
 	for {
-		_, data, err := conn.Read(s.ctx)
+		_, data, err := conn.Read(context.Background())
 		if err != nil {
+			if parent.Err() != nil {
+				return parent.Err()
+			}
+			return fmt.Errorf("reading from the backend: %w", err)
+		}
+		if err := s.handle(data); err != nil {
 			return err
 		}
-		var m inbound
-		if err := json.Unmarshal(data, &m); err != nil {
-			log.Printf("ignoring a malformed message from the backend: %v", err)
-			continue
-		}
-		switch m.Type {
-		case "welcome":
-			if m.StatusIntervalSec > 0 {
-				s.every = time.Duration(m.StatusIntervalSec) * time.Second
-			}
-			log.Printf("welcome: %d ship(s) known to the backend", len(m.Ships))
-			// The Kubernetes proxy is running and the connector can host ships.
-			s.send(map[string]any{"type": "ready"})
-		case "provision":
-			s.cfg.emit(shipEvent{id: m.ShipID, name: m.Name, phase: shipProvisioning, label: m.Label, length: m.Length, hits: m.Hits})
-			s.inOrder(m.ShipID, func() { s.provision(m.ShipID, m.Name) })
-		case "destroy":
-			s.inOrder(m.ShipID, func() { s.destroy(m.ShipID, m.Name) })
-		case "damage":
-			s.cfg.emit(damageEvent{m.ShipID, m.Hits})
-		case "challenge":
-			go s.mine(m)
-		case "probe":
-			go s.probe(m)
-		case "shutdown":
-			log.Printf("backend asked to shut down: %s", m.Reason)
-			return errors.New("shutdown: " + m.Reason)
-		case "error":
-			if m.Fatal {
-				return &fatalError{m.Message}
-			}
-			log.Printf("backend error: %s", m.Message)
-		}
 	}
+}
+
+// handle acts on one message from the backend. Its error ends the session.
+func (s *session) handle(data []byte) error {
+	var m inbound
+	if err := json.Unmarshal(data, &m); err != nil {
+		log.Printf("ignoring a malformed message from the backend: %v", err)
+		return nil
+	}
+	switch m.Type {
+	case "welcome":
+		if m.StatusIntervalSec > 0 {
+			s.every = time.Duration(m.StatusIntervalSec) * time.Second
+		}
+		log.Printf("welcome: %d ship(s) known to the backend", len(m.Ships))
+		// The Kubernetes proxy is running and the connector can host ships.
+		s.send(map[string]any{"type": "ready"})
+	case "mining":
+		s.cfg.emit(miningEvent{miningWindow(m.Window)})
+	case "provision":
+		s.cfg.emit(shipEvent{id: m.ShipID, name: m.Name, phase: shipProvisioning, label: m.Label, length: m.Length, hits: m.Hits})
+		s.inOrder(m.ShipID, func() { s.provision(m.ShipID, m.Name) })
+	case "destroy":
+		s.inOrder(m.ShipID, func() { s.destroy(m.ShipID, m.Name) })
+	case "damage":
+		s.cfg.emit(damageEvent{m.ShipID, m.Hits})
+	case "challenge":
+		go s.mine(m)
+	case "probe":
+		go s.probe(m)
+	case "shutdown":
+		log.Printf("backend asked to shut down: %s", m.Reason)
+		return errors.New("shutdown: " + m.Reason)
+	case "error":
+		if m.Fatal {
+			return &fatalError{m.Message}
+		}
+		log.Printf("backend error: %s", m.Message)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +406,7 @@ func (s *session) provision(shipID, name string) {
 	}
 	s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipBooting, target: t.String()})
 	s.send(map[string]any{"type": "provisioned", "shipId": shipID, "ok": true, "detail": t.String()})
-	s.watchShip(shipID, t)
+	s.watchShip(shipID, name, t)
 }
 
 func (s *session) destroy(shipID, name string) {
@@ -386,8 +431,9 @@ func (s *session) destroy(shipID, name string) {
 	s.send(map[string]any{"type": "destroyed", "shipId": shipID, "ok": true})
 }
 
-// watchShip reports whenever the ship starts or stops having a ready miner.
-func (s *session) watchShip(shipID string, t shipTarget) {
+// watchShip reports whenever the ship starts or stops having a ready miner to
+// the backend, and every change of what its pods do to the dashboard and log.
+func (s *session) watchShip(shipID, name string, t shipTarget) {
 	s.mu.Lock()
 	if old := s.ships[shipID]; old != nil {
 		old.cancel()
@@ -397,32 +443,28 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 	s.mu.Unlock()
 
 	go func() {
-		var last *bool
-		lastDetail := ""
+		var last *shipHealth
+		wasReady := false
 		ticker := time.NewTicker(s.every)
 		defer ticker.Stop()
 		for {
 			rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
-			ready, detail := s.cfg.kube.shipReady(rctx, t)
+			h := s.cfg.kube.shipHealth(rctx, t)
 			rcancel()
 			if ctx.Err() != nil {
 				return
 			}
-			if changed := last == nil || *last != ready; changed || detail != lastDetail {
-				phase := shipMining
-				switch {
-				case !ready && (last == nil || !*last):
-					phase = shipBooting
-				case !ready:
-					phase = shipWaiting
+			if last == nil || *last != h {
+				// The full detail goes to the log: the dashboard's row may only
+				// have room for the start of it.
+				log.Printf("ship %s: %s", name, h.detail)
+				s.cfg.emit(shipEvent{id: shipID, phase: watchedPhase(h, wasReady), target: t.String(), detail: h.detail})
+				// The backend only needs the ready changes.
+				if last == nil || last.ready != h.ready {
+					s.send(map[string]any{"type": "status", "shipId": shipID, "ready": h.ready, "detail": h.detail})
 				}
-				// The dashboard also learns why a ship is stuck (a failing image
-				// pull, ...); the backend only needs the ready changes.
-				s.cfg.emit(shipEvent{id: shipID, phase: phase, target: t.String(), detail: detail})
-				if changed {
-					s.send(map[string]any{"type": "status", "shipId": shipID, "ready": ready, "detail": detail})
-				}
-				last, lastDetail = &ready, detail
+				last = &h
+				wasReady = wasReady || h.ready
 			}
 			select {
 			case <-ctx.Done():
@@ -431,6 +473,20 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 			}
 		}
 	}()
+}
+
+// watchedPhase is the phase a ship's health puts it in; wasReady says whether
+// it had a ready miner before.
+func watchedPhase(h shipHealth, wasReady bool) shipPhase {
+	switch {
+	case h.ready:
+		return shipReady
+	case h.stuck:
+		return shipStuck
+	case wasReady:
+		return shipWaiting
+	}
+	return shipBooting
 }
 
 func (s *session) shipTarget(shipID string) (shipTarget, bool) {

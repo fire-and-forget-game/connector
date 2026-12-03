@@ -27,9 +27,14 @@ type shipPhase int
 const (
 	shipProvisioning shipPhase = iota
 	shipBooting
-	shipMining
-	// shipWaiting: the ship mined before, but has no ready miner right now.
+	// shipReady: a miner is up. Whether it mines is up to the backend (see
+	// miningWindow).
+	shipReady
+	// shipWaiting: the ship had a ready miner before, but has none right now.
 	shipWaiting
+	// shipStuck: the ship's miner will not start without help (a failing image
+	// pull, an unschedulable pod, ...); detail says why.
+	shipStuck
 	shipFailed
 	shipSinking
 	shipSunk
@@ -51,6 +56,22 @@ type damageEvent struct {
 	id   string
 	hits int
 }
+
+// miningWindow says when the backend hands the fleet's ready ships challenges:
+// only while the enemy takes their turn.
+type miningWindow string
+
+const (
+	// miningUnknown: the backend did not say (an older one).
+	miningUnknown miningWindow = ""
+	miningOff     miningWindow = "off"
+	// miningSetup: the battle has not started; the other fleet is not online.
+	miningSetup  miningWindow = "setup"
+	miningClosed miningWindow = "closed"
+	miningOpen   miningWindow = "open"
+)
+
+type miningEvent struct{ window miningWindow }
 
 // minedEvent: the ship's miner solved a challenge, which earns tokens.
 type minedEvent struct{ id string }

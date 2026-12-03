@@ -102,19 +102,23 @@ type shipTarget struct {
 
 func (t shipTarget) String() string { return t.namespace + "/" + t.name }
 
-// do sends one API request; a 404 is reported as errNotFound.
+// maxResponse bounds what one API response may be. A cluster-wide list in a
+// big cluster can come close; past it, do fails instead of parsing a cut-off body.
+const maxResponse = 16 << 20
+
+// do sends one API request; a 404 is reported as an error wrapping errNotFound.
 func (k *kube) do(ctx context.Context, method, path, contentType string, body any, out any) error {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s %s: encoding the request: %w", method, path, err)
 		}
 		r = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, k.api+path, r)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
@@ -122,15 +126,18 @@ func (k *kube) do(ctx context.Context, method, path, contentType string, body an
 	}
 	res, err := k.http.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
 	if err != nil {
 		return fmt.Errorf("%s %s: reading the response: %w", method, path, err)
 	}
+	if len(data) > maxResponse {
+		return fmt.Errorf("%s %s: response larger than %d MiB", method, path, maxResponse>>20)
+	}
 	if res.StatusCode == http.StatusNotFound {
-		return errNotFound
+		return fmt.Errorf("%s %s: %w", method, path, errNotFound)
 	}
 	if res.StatusCode >= 300 {
 		var status struct{ Message string }
@@ -140,7 +147,9 @@ func (k *kube) do(ctx context.Context, method, path, contentType string, body an
 		return fmt.Errorf("%s %s: %s", method, path, res.Status)
 	}
 	if out != nil {
-		return json.Unmarshal(data, out)
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("%s %s: decoding the response: %w", method, path, err)
+		}
 	}
 	return nil
 }
@@ -534,26 +543,38 @@ func (p pod) minerReady() bool {
 	return false
 }
 
+// stuckReasons are the reasons a container waits for that do not go away by
+// waiting longer: someone has to fix the image, the config or the pod.
+var stuckReasons = map[string]bool{
+	"ErrImagePull":               true,
+	"ImagePullBackOff":           true,
+	"InvalidImageName":           true,
+	"CrashLoopBackOff":           true,
+	"CreateContainerConfigError": true,
+}
+
 // minerProblem says why the pod's miner is not running yet, e.g.
-// "ImagePullBackOff: ...", or "" when it is merely starting.
-func (p pod) minerProblem() string {
+// "ImagePullBackOff: ...", or "" when it is merely starting. stuck is true
+// when it will not start without help.
+func (p pod) minerProblem() (problem string, stuck bool) {
 	for _, c := range p.Status.ContainerStatuses {
 		if w := c.State.Waiting; c.Name == minerContainer && w != nil && w.Reason != "" && w.Reason != "ContainerCreating" {
+			stuck = stuckReasons[w.Reason]
 			switch {
 			case w.Message == "":
-				return w.Reason
+				return w.Reason, stuck
 			case w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff":
-				return w.Reason + ": " + pullCause(w.Message)
+				return w.Reason + ": " + pullCause(w.Message), stuck
 			}
-			return w.Reason + ": " + w.Message
+			return w.Reason + ": " + w.Message, stuck
 		}
 	}
 	for _, c := range p.Status.Conditions {
 		if c.Type == "PodScheduled" && c.Status == "False" && c.Message != "" {
-			return "not scheduled: " + c.Message
+			return "not scheduled: " + c.Message, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 // pullCause shortens a failed pull to the image and the cause, which the
@@ -582,11 +603,20 @@ func (k *kube) pods(ctx context.Context, t shipTarget) ([]pod, error) {
 	return list.Items, err
 }
 
-// shipReady is true while at least one of the ship's pods has a ready miner.
-func (k *kube) shipReady(ctx context.Context, t shipTarget) (bool, string) {
+// shipHealth is what a look at a ship's pods found.
+type shipHealth struct {
+	// ready while at least one of the ship's pods has a ready miner.
+	ready  bool
+	detail string
+	// stuck: no miner is ready, and none will be without help (a failing
+	// image pull, an unschedulable pod, ...).
+	stuck bool
+}
+
+func (k *kube) shipHealth(ctx context.Context, t shipTarget) shipHealth {
 	pods, err := k.pods(ctx, t)
 	if err != nil {
-		return false, err.Error()
+		return shipHealth{detail: err.Error()}
 	}
 	ready := 0
 	for _, p := range pods {
@@ -596,13 +626,13 @@ func (k *kube) shipReady(ctx context.Context, t shipTarget) (bool, string) {
 	}
 	if ready == 0 {
 		for _, p := range pods {
-			if problem := p.minerProblem(); problem != "" {
-				return false, problem
+			if problem, stuck := p.minerProblem(); problem != "" {
+				return shipHealth{detail: problem, stuck: stuck}
 			}
 		}
-		return false, fmt.Sprintf("waiting for a ready miner in %s", t)
+		return shipHealth{detail: fmt.Sprintf("waiting for a ready miner in %s", t)}
 	}
-	return true, fmt.Sprintf("%d pod(s) mining in %s", ready, t)
+	return shipHealth{ready: true, detail: fmt.Sprintf("%d pod(s) mining in %s", ready, t)}
 }
 
 // solve forwards a challenge to a ready miner of the ship via the pod proxy.

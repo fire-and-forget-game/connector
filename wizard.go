@@ -234,12 +234,12 @@ func expandHome(path string) string {
 func kubeContexts(target []string) ([]string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := run(ctx, 30*time.Second, "kubectl", append(slices.Clone(target), "config", "get-contexts", "-o", "name")...)
+	out, err := run(ctx, 30*time.Second, "kubectl", slices.Concat(target, []string{"config", "get-contexts", "-o", "name"})...)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading the kubeconfig: %s", lastLine(out, err))
 	}
 	contexts := strings.Fields(out)
-	current, _ := run(ctx, 30*time.Second, "kubectl", append(slices.Clone(target), "config", "current-context")...)
+	current, _ := run(ctx, 30*time.Second, "kubectl", slices.Concat(target, []string{"config", "current-context"})...)
 	return contexts, strings.TrimSpace(current), nil
 }
 

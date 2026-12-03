@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -47,10 +49,13 @@ type dashboard struct {
 	spin                   spinner.Model
 	width, height          int
 
-	conn  connEvent
-	phase string
-	ships map[string]*shipRow
-	logs  []logMsg
+	conn   connEvent
+	window miningWindow
+	// connErr is why the last connection attempt failed, until one succeeds.
+	connErr string
+	phase   string
+	ships   map[string]*shipRow
+	logs    []logMsg
 
 	confirming, stopping, forced bool
 	// failed: runLocal returned an error, which stays on screen until a key.
@@ -69,15 +74,16 @@ func runDashboard(ctx context.Context, cancel context.CancelFunc, c config, o lo
 	toolOutput = out
 	c.notify = func(e any) { p.Send(e) }
 
-	go func() {
-		err := runLocal(ctx, c, o)
-		p.Send(doneMsg{err})
-	}()
+	go func() { p.Send(doneMsg{runRecovered(func() error { return runLocal(ctx, c, o) })}) }()
 	_, runErr := p.Run()
 
 	log.SetOutput(os.Stderr)
 	log.SetFlags(log.LstdFlags)
 	fmt.Println(d.summary())
+	if p, ok := errors.AsType[*panicError](d.err); ok {
+		// For the bug report; too long for the dashboard.
+		os.Stderr.Write(p.stack)
+	}
 	switch {
 	case runErr != nil:
 		return runErr
@@ -85,6 +91,26 @@ func runDashboard(ctx context.Context, cancel context.CancelFunc, c config, o lo
 		return errors.New("quit without cleaning up: run the connector again with the same token and stop it to remove the fleet")
 	}
 	return d.err
+}
+
+// panicError is a panic of the connector's work, caught so the dashboard can
+// give the terminal back before the program ends.
+type panicError struct {
+	value any
+	stack []byte
+}
+
+func (e *panicError) Error() string { return fmt.Sprintf("internal error: %v", e.value) }
+
+// runRecovered runs fn and turns a panic into a *panicError: the program would
+// otherwise die with the terminal still in the dashboard's raw mode.
+func runRecovered(fn func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = &panicError{r, debug.Stack()}
+		}
+	}()
+	return fn()
 }
 
 func newDashboard(c config, o localOptions, cancel context.CancelFunc, isDark bool) *dashboard {
@@ -134,10 +160,21 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case connEvent:
 		d.conn = msg
+		switch msg.state {
+		case connRetrying:
+			d.connErr = msg.detail
+		case connConnected:
+			d.connErr = ""
+		case connEnded:
+			// The backend hands out no more challenges.
+			d.window = miningUnknown
+		}
 	case phaseEvent:
 		d.phase = msg.text
 	case shipEvent:
 		d.updateShip(msg)
+	case miningEvent:
+		d.window = msg.window
 	case damageEvent:
 		if s := d.ships[msg.id]; s != nil {
 			s.hits = msg.hits
@@ -232,6 +269,9 @@ func (d *dashboard) size() (int, int) {
 	return w, h
 }
 
+// minLogLines is how much of the log the ships leave visible.
+const minLogLines = 3
+
 func (d *dashboard) render() string {
 	w, h := d.size()
 	parts := []string{d.header(w)}
@@ -241,21 +281,30 @@ func (d *dashboard) render() string {
 	case d.phase != "":
 		parts = append(parts, d.spin.View()+" "+d.st.warn.Render(d.phase))
 	}
-	parts = append(parts, "", d.shipsBox(w))
+	switch {
+	case d.conn.state == connEnded && d.conn.detail != "":
+		parts = append(parts, d.st.faint.Width(w).Render("■ "+d.conn.detail))
+	case d.conn.state != connConnected && d.connErr != "":
+		parts = append(parts, d.st.warn.Width(w).Render("↻ "+d.connErr))
+	}
 	footer := d.footer(w)
-	used := 0
+	used := lipgloss.Height(footer)
 	for _, p := range parts {
 		used += lipgloss.Height(p)
 	}
-	// What is left goes to the log: its heading, its borders and the footer.
-	logLines := max(h-used-lipgloss.Height(footer)-4, 3)
-	parts = append(parts, "", d.logBox(w, logLines), footer)
+	// The ships and the log each come with a blank line, a heading and two
+	// borders around their lines.
+	const frame = 4
+	ships := d.shipsBox(w, max(h-used-2*frame-minLogLines, 1))
+	used += 1 + lipgloss.Height(ships)
+	// The log gets the rest, down to a line on a very short terminal.
+	parts = append(parts, "", ships, "", d.logBox(w, max(h-used-frame, 1)), footer)
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 func (d *dashboard) header(w int) string {
 	title := d.st.title.Render("FIRE & FORGET") + d.st.faint.Render("  connector "+version)
-	status := d.connBadge()
+	status := ansi.Truncate(d.connBadge(), max(w-lipgloss.Width(title)-1, 0), "…")
 	gap := max(w-lipgloss.Width(title)-lipgloss.Width(status), 1)
 	where := d.st.faint.Render(ansi.Truncate(d.where+" · "+d.server, w, "…"))
 	return title + strings.Repeat(" ", gap) + status + "\n" + where
@@ -273,23 +322,37 @@ func (d *dashboard) connBadge() string {
 	return d.st.warn.Render("◌ connecting")
 }
 
-func (d *dashboard) shipsBox(w int) string {
+// shipsBox shows the ships in at most maxLines lines, and how many did not fit.
+func (d *dashboard) shipsBox(w, maxLines int) string {
 	inner := w - d.st.box.GetHorizontalFrameSize()
 	rows := d.sortedShips()
-	mining, mined := 0, 0
+	ready, mined := 0, 0
 	for _, s := range rows {
 		mined += s.mined
-		if s.phase == shipMining {
-			mining++
+		if s.phase == shipReady {
+			ready++
 		}
 	}
 	heading := d.st.heading.Render("Ships")
 	if len(rows) > 0 {
-		heading += d.st.faint.Render(fmt.Sprintf("  %d/%d mining · %d solved", mining, len(rows), mined))
+		summary := fmt.Sprintf("%d/%d ready", ready, len(rows))
+		if w := d.windowText(); w != "" {
+			summary += " · " + w
+		}
+		heading += d.st.faint.Render(fmt.Sprintf("  %s · %d solved", summary, mined))
 	}
-	lines := make([]string, 0, len(rows))
-	for _, s := range rows {
-		lines = append(lines, d.shipLine(s, inner))
+	var lines []string
+	for i, s := range rows {
+		ship := d.shipLines(s, inner)
+		limit := maxLines
+		if i < len(rows)-1 {
+			limit-- // keep a line to say how many more there are
+		}
+		if len(lines)+len(ship) > limit {
+			lines = append(lines, pad(d.st.faint.Render(fmt.Sprintf("+%d more (enlarge the terminal to see them)", len(rows)-i)), inner))
+			break
+		}
+		lines = append(lines, ship...)
 	}
 	if len(lines) == 0 {
 		lines = append(lines, pad(d.st.faint.Render("No ships yet: the game assigns them once both fleets are deployed."), inner))
@@ -297,8 +360,34 @@ func (d *dashboard) shipsBox(w int) string {
 	return heading + "\n" + d.st.box.Render(strings.Join(lines, "\n"))
 }
 
-// shipLine is one ship: state, name, hull with its hits, what it runs in and
-// how many challenges it solved.
+// maxReasonLines caps the reason shown under a stuck or failed ship; the log
+// has all of it.
+const maxReasonLines = 2
+
+// shipLines is the ship's row, and under it why it is stuck or failed, which
+// the row has no room for.
+func (d *dashboard) shipLines(s *shipRow, width int) []string {
+	lines := []string{d.shipLine(s, width)}
+	if !s.troubled() || s.detail == "" {
+		return lines
+	}
+	const indent = "  "
+	reason := strings.Split(ansi.Wrap(s.detail, max(width-len(indent), 1), " "), "\n")
+	if len(reason) > maxReasonLines {
+		reason = reason[:maxReasonLines]
+		reason[maxReasonLines-1] += "…"
+	}
+	for _, l := range reason {
+		lines = append(lines, pad(indent+d.st.bad.Render(l), width))
+	}
+	return lines
+}
+
+// troubled is true for a ship that needs the player's help.
+func (s *shipRow) troubled() bool { return s.phase == shipStuck || s.phase == shipFailed }
+
+// shipLine is one ship: state, name, hull with its hits, what it runs in (or
+// why it does not mine) and how many challenges it solved.
 func (d *dashboard) shipLine(s *shipRow, width int) string {
 	symbol, state, style := d.phaseLook(s.phase)
 	label := s.label
@@ -309,12 +398,9 @@ func (d *dashboard) shipLine(s *shipRow, width int) string {
 	if s.phase == shipSunk {
 		name = d.st.faint.Strikethrough(true).Render(label)
 	}
+	// A troubled ship's reason gets lines of its own (shipLines).
 	info := d.st.faint.Render(s.target)
-	switch {
-	case s.detail == "" || s.phase == shipMining || s.phase == shipSunk:
-	case s.phase == shipFailed || stuck(s.detail):
-		info = d.st.bad.Render(s.detail)
-	case s.phase == shipWaiting || s.phase == shipBooting:
+	if s.detail != "" && (s.phase == shipWaiting || s.phase == shipBooting) {
 		info = d.st.warn.Render(s.detail)
 	}
 	mined := d.st.faint.Render(fmt.Sprintf("%5d ◆", s.mined))
@@ -327,32 +413,42 @@ func (d *dashboard) shipLine(s *shipRow, width int) string {
 		mined
 }
 
+// windowText says whether, and why not, the ready ships mine.
+func (d *dashboard) windowText() string {
+	switch d.window {
+	case miningOpen:
+		return "mining during the enemy's turn"
+	case miningClosed:
+		return "your turn: no mining"
+	case miningSetup:
+		return "mining starts with the battle"
+	case miningOff:
+		return "mining is off on this server"
+	}
+	return ""
+}
+
 func (d *dashboard) phaseLook(p shipPhase) (symbol, state string, style lipgloss.Style) {
 	switch p {
 	case shipProvisioning:
 		return d.spin.View(), "deploying", d.st.warn
 	case shipBooting:
 		return d.spin.View(), "booting", d.st.warn
-	case shipMining:
-		return "●", "mining", d.st.ok
+	case shipReady:
+		if d.window == miningOpen {
+			return "●", "mining", d.st.ok
+		}
+		return "●", "ready", d.st.accent
 	case shipWaiting:
 		return "◌", "no miner", d.st.warn
+	case shipStuck:
+		return "!", "stuck", d.st.bad
 	case shipFailed:
 		return "✗", "failed", d.st.bad
 	case shipSinking:
 		return "▼", "sinking", d.st.bad
 	}
 	return "✕", "sunk", d.st.faint
-}
-
-// stuck is true for pod problems that do not fix themselves by waiting.
-func stuck(detail string) bool {
-	for _, reason := range []string{"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError", "InvalidImageName", "not scheduled"} {
-		if strings.HasPrefix(detail, reason) {
-			return true
-		}
-	}
-	return false
 }
 
 // hull draws the ship one cell per square, hit cells red. The connector does
@@ -396,19 +492,19 @@ func (d *dashboard) footer(w int) string {
 	return ansi.Truncate(s, w, "…")
 }
 
-// summary is printed to the terminal after the dashboard closes, so the
-// fleet's last state and log stay visible.
+// summaryLogLines is how much of the log the summary keeps.
+const summaryLogLines = 12
+
+// summary is printed to the terminal after the dashboard closes: the terminal
+// drops the dashboard's alternate screen, so this keeps its last state, in the
+// same boxes, sized to its content instead of the window.
 func (d *dashboard) summary() string {
 	w, _ := d.size()
-	var b strings.Builder
-	b.WriteString(d.st.faint.Render(ansi.Truncate(d.where, w, "…")) + "\n")
-	for _, s := range d.sortedShips() {
-		b.WriteString(d.shipLine(s, w) + "\n")
+	parts := []string{d.header(w), "", d.shipsBox(w, math.MaxInt)}
+	if n := min(len(d.logs), summaryLogLines); n > 0 {
+		parts = append(parts, "", d.logBox(w, n))
 	}
-	for _, l := range d.logs[max(len(d.logs)-12, 0):] {
-		b.WriteString(ansi.Truncate(d.st.faint.Render(l.at.Format("15:04:05"))+" "+l.text, w, "…") + "\n")
-	}
-	return b.String()
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 // displayName turns a ship's resource name ("faf-<game>-<slot>-patrol-boat")

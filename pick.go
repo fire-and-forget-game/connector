@@ -30,7 +30,7 @@ var systemNamespaces = map[string]bool{"kube-system": true, "kube-public": true,
 // listWorkloads returns the Deployments that could become ships. target are
 // the kubectl flags selecting the cluster.
 func listWorkloads(ctx context.Context, target []string) ([]workload, error) {
-	out, err := run(ctx, time.Minute, "kubectl", append(slices.Clone(target), "get", "deployments", "--all-namespaces", "-o", "json")...)
+	out, err := run(ctx, time.Minute, "kubectl", slices.Concat(target, []string{"get", "deployments", "--all-namespaces", "-o", "json"})...)
 	if err != nil {
 		return nil, fmt.Errorf("listing deployments: %s", lastLine(out, err))
 	}
@@ -38,7 +38,7 @@ func listWorkloads(ctx context.Context, target []string) ([]workload, error) {
 		Items []deployment `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(out), &list); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing deployments: reading kubectl's output: %w", err)
 	}
 	var ws []workload
 	for _, d := range list.Items {
