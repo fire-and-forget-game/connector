@@ -55,13 +55,15 @@ func main() {
 		defer cancel()
 		nonce := pow.Solve(ctx, c.Seed, c.Difficulty)
 		if nonce == "" {
+			http.Error(w, "no solution in time", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"nonce": nonce})
 	})
 
-	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	// No WriteTimeout: a solve may take up to solveTimeout.
+	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {

@@ -62,5 +62,5 @@
   if (-not (Get-Command kubectl -ErrorAction SilentlyContinue)) {
     Write-Host 'faf: the connector also needs kubectl: https://kubernetes.io/docs/tasks/tools/'
   }
-  Write-Host 'faf: next: run the faf-connector command shown in the game'
+  Write-Host 'faf: next: run faf-connector (it asks for your token), or the command shown in the game'
 }

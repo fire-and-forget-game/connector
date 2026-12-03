@@ -109,6 +109,8 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The binaries are uploaded under their release names without being
+      # written to dist/ under them, so attest the names and digests of SHA256SUMS.
       - uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: connector/dist/SHA256SUMS

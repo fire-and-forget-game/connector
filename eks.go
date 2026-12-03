@@ -71,6 +71,7 @@ func stream(ctx context.Context, timeout time.Duration, name string, args ...str
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	cmd.Stdout, cmd.Stderr = toolOutput, toolOutput
+	cmd.WaitDelay = 5 * time.Second
 	return cmd.Run()
 }

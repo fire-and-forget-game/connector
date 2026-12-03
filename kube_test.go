@@ -36,7 +36,7 @@ func newFakeAPI(names ...string) *fakeAPI {
 	return f
 }
 
-func (f *fakeAPI) json(w http.ResponseWriter, name string, d *fakeDeployment) map[string]any {
+func (f *fakeAPI) json(name string, d *fakeDeployment) map[string]any {
 	return map[string]any{
 		"metadata": map[string]any{"name": name, "namespace": "shop", "annotations": d.annotations},
 		"spec":     map[string]any{"replicas": d.replicas, "selector": map[string]any{"matchLabels": map[string]string{"app": name}}},
@@ -59,7 +59,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/apis/apps/v1/deployments":
 		var items []any
 		for name, d := range f.deployments {
-			items = append(items, f.json(w, name, d))
+			items = append(items, f.json(name, d))
 		}
 		json.NewEncoder(w).Encode(map[string]any{"items": items})
 	case strings.HasPrefix(path, deployments):
@@ -87,7 +87,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.annotations = applied.Metadata.Annotations // apply semantics: what we leave out goes away
 			w.Write([]byte("{}"))
 		default:
-			json.NewEncoder(w).Encode(f.json(w, name, d))
+			json.NewEncoder(w).Encode(f.json(name, d))
 		}
 	case path == "/api/v1/namespaces/shop/pods":
 		app := strings.TrimPrefix(r.URL.Query().Get("labelSelector"), "app=")
@@ -290,5 +290,30 @@ func TestPullPolicy(t *testing.T) {
 	}
 	if pullPolicy("goreleaser.ko.local:latest", true) != "IfNotPresent" {
 		t.Error("imported images cannot be pulled")
+	}
+}
+
+func TestMinerProblem(t *testing.T) {
+	parse := func(status string) pod {
+		var p pod
+		if err := json.Unmarshal([]byte(`{"status":`+status+`}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	pull := parse(`{"containerStatuses":[{"name":"faf-miner","state":{"waiting":{"reason":"ImagePullBackOff","message":"Back-off pulling image \"ghcr.io/x/faf-miner:latest\""}}}]}`)
+	if got := pull.minerProblem(); got != `ImagePullBackOff: Back-off pulling image "ghcr.io/x/faf-miner:latest"` || !stuck(got) {
+		t.Errorf("image pull: %q", got)
+	}
+	denied := parse(`{"containerStatuses":[{"name":"faf-miner","state":{"waiting":{"reason":"ErrImagePull","message":"failed to pull and unpack image \"ghcr.io/x/faf-miner:latest\": failed to resolve reference \"ghcr.io/x/faf-miner:latest\": failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=x: 403 Forbidden"}}}]}`)
+	if got := denied.minerProblem(); got != "ErrImagePull: ghcr.io/x/faf-miner:latest: 403 Forbidden" {
+		t.Errorf("denied pull: %q", got)
+	}
+	if got := parse(`{"containerStatuses":[{"name":"faf-miner","state":{"waiting":{"reason":"ContainerCreating"}}}]}`).minerProblem(); got != "" {
+		t.Errorf("a starting container is no problem: %q", got)
+	}
+	unscheduled := parse(`{"conditions":[{"type":"PodScheduled","status":"False","message":"0/1 nodes are available: insufficient cpu"}]}`)
+	if got := unscheduled.minerProblem(); got != "not scheduled: 0/1 nodes are available: insufficient cpu" {
+		t.Errorf("unscheduled: %q", got)
 	}
 }

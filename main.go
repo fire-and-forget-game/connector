@@ -3,6 +3,10 @@
 // credentials, so neither the backend nor anything in the cluster ever sees
 // them. Every ship is a Deployment whose pods carry the faf-miner.
 //
+// In a terminal it asks for whatever the flags leave open (wizard.go) and then
+// shows the fleet live (dashboard.go); without one, or with --plain, it logs:
+//
+//	faf-connector                                       ask for everything
 //	faf-connector --server URL                          a new k3d cluster
 //	faf-connector ... --eks [--region R]                a new EKS Auto Mode cluster (eksctl)
 //	faf-connector ... --context NAME [--ships ns/name]  an existing cluster: picked
@@ -33,6 +37,7 @@ import (
 	"syscall"
 	"time"
 
+	"charm.land/huh/v2"
 	"github.com/coder/websocket"
 )
 
@@ -61,6 +66,9 @@ type inbound struct {
 	Seed              string   `json:"seed"`
 	Difficulty        int      `json:"difficulty"`
 	ReqID             string   `json:"reqId"`
+	Label             string   `json:"label"`
+	Length            int      `json:"length"`
+	Hits              int      `json:"hits"`
 	Reason            string   `json:"reason"`
 	Message           string   `json:"message"`
 	Fatal             bool     `json:"fatal"`
@@ -71,6 +79,8 @@ type config struct {
 	// driver tells the backend what runs the fleet: k3d, eks or kubernetes.
 	driver string
 	kube   *kube
+	// notify receives the events of events.go; nil without a dashboard.
+	notify func(any)
 }
 
 func main() {
@@ -81,47 +91,75 @@ func main() {
 	flag.StringVar(&c.server, "server", os.Getenv("FAF_SERVER"), "backend tunnel URL, e.g. wss://fire-and-forget.app/tunnel")
 	flag.StringVar(&c.token, "token", os.Getenv("FAF_TOKEN"), "pairing code shown in the game (default: $FAF_TOKEN, else asked for); other users can read it with ps")
 	flag.StringVar(&local.kubeContext, "context", "", "attach to this existing kubectl context instead of creating a cluster")
-	flag.StringVar(&local.ships, "ships", "", "with --context: deployments that become ships (namespace/name,...), instead of asking")
+	flag.StringVar(&local.kubeconfig, "kubeconfig", "", "attach to an existing cluster with this kubeconfig (its current context, unless --context)")
+	flag.StringVar(&local.ships, "ships", "", "on an existing cluster: deployments that become ships (namespace/name,...), instead of asking")
 	flag.BoolVar(&local.eks, "eks", false, "create an EKS Auto Mode cluster with eksctl and your AWS credentials instead of k3d")
 	flag.StringVar(&local.region, "region", os.Getenv("AWS_REGION"), "with --eks: AWS region (default: your AWS config)")
 	flag.StringVar(&local.minerImage, "miner-image", defaultMinerImage(), "image of the faf-miner the ships run")
 	flag.BoolVar(&local.keep, "keep", false, "keep the fleet's cluster (or your picked workloads' changes) when the connector stops")
 	flag.BoolVar(&local.importImgs, "import", false, "k3d only: import a locally built miner image instead of pulling it")
+	plain := flag.Bool("plain", false, "no interactive setup and dashboard, just log lines (the default without a terminal)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
-		log.SetFlags(0)
-		log.Println(version)
+		fmt.Println(version)
 		return
 	}
-	if c.server == "" {
-		flag.Usage()
-		os.Exit(2)
-	}
-	if local.eks && local.kubeContext != "" {
-		log.Fatal("--eks creates a cluster and --context uses an existing one; pick one")
+	if local.eks && local.existing() {
+		log.Fatal("--eks creates a cluster and --context/--kubeconfig use an existing one; pick one")
 	}
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "token" {
 			log.Print("warning: other users on this machine can read --token with ps; leave it out to be asked for the code, or set FAF_TOKEN")
 		}
 	})
-	if c.token == "" {
-		// Even without a terminal: mintty (Git Bash) passes stdin as a pipe.
-		fmt.Fprint(os.Stderr, "Pairing code: ")
-		var err error
-		c.token, err = readToken(stdin)
-		if !isTerminal(os.Stdin) {
-			fmt.Fprintln(os.Stderr)
-		}
-		if err != nil {
+	setupToolEnv()
+	interactive := !*plain && isTerminal(os.Stdin) && isTerminal(os.Stdout)
+	if interactive {
+		if err := runWizard(&c, &local); err != nil {
+			if errors.Is(err, huh.ErrUserAborted) {
+				os.Exit(130)
+			}
 			log.Fatal(err)
+		}
+	} else {
+		if c.server == "" {
+			flag.Usage()
+			os.Exit(2)
+		}
+		if c.token == "" {
+			// Even without a terminal: mintty (Git Bash) passes stdin as a pipe.
+			fmt.Fprint(os.Stderr, "Pairing code: ")
+			var err error
+			c.token, err = readToken(stdin)
+			if !isTerminal(os.Stdin) {
+				fmt.Fprintln(os.Stderr)
+			}
+			if err != nil {
+				log.Fatal(err)
+			}
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := runLocal(ctx, c, local); err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigs
+		// Cleaning up can take minutes (an EKS cluster). Handing the signals back
+		// lets a second Ctrl-C quit right away.
+		signal.Stop(sigs)
+		log.Printf("stopping; press Ctrl-C again to quit without cleaning up")
+		cancel()
+	}()
+	var err error
+	if interactive {
+		err = runDashboard(ctx, cancel, c, local)
+	} else {
+		err = runLocal(ctx, c, local)
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 }
@@ -151,12 +189,14 @@ func runAgent(ctx context.Context, c config) {
 		var fatal *fatalError
 		if errors.As(err, &fatal) {
 			log.Printf("the backend ended this fleet: %v", fatal)
+			c.emit(connEvent{connEnded, fatal.Error()})
 			return
 		}
 		if time.Since(start) > 30*time.Second {
 			backoff = time.Second
 		}
 		log.Printf("disconnected (%v); reconnecting in %s", err, backoff)
+		c.emit(connEvent{connRetrying, fmt.Sprintf("%v; retrying in %s", err, backoff)})
 		select {
 		case <-ctx.Done():
 		case <-time.After(backoff):
@@ -196,17 +236,27 @@ func newSession(c config) *session {
 }
 
 func (s *session) send(v map[string]any) {
-	b, _ := json.Marshal(v)
+	b, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("encoding a %v message: %v", v["type"], err)
+		return
+	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	_ = s.conn.Write(ctx, websocket.MessageText, b)
+	if err := s.conn.Write(ctx, websocket.MessageText, b); err != nil && s.ctx.Err() == nil {
+		// A failed write leaves the connection unusable; closing it makes run
+		// return, and runAgent reconnects.
+		log.Printf("sending to the backend: %v", err)
+		_ = s.conn.CloseNow()
+	}
 }
 
 func (s *session) run(parent context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(parent)
 	defer s.cancel()
+	s.cfg.emit(connEvent{connConnecting, s.cfg.server})
 	dctx, dcancel := context.WithTimeout(s.ctx, 15*time.Second)
 	conn, _, err := websocket.Dial(dctx, s.cfg.server, nil)
 	dcancel()
@@ -223,6 +273,7 @@ func (s *session) run(parent context.Context) error {
 		"host": map[string]any{"hostname": host, "os": runtime.GOOS, "arch": runtime.GOARCH, "cpus": runtime.NumCPU(), "version": version},
 	})
 	log.Printf("connected to %s as %s", s.cfg.server, s.cfg.dockID)
+	s.cfg.emit(connEvent{connConnected, s.cfg.server})
 
 	for {
 		_, data, err := conn.Read(s.ctx)
@@ -230,7 +281,8 @@ func (s *session) run(parent context.Context) error {
 			return err
 		}
 		var m inbound
-		if json.Unmarshal(data, &m) != nil {
+		if err := json.Unmarshal(data, &m); err != nil {
+			log.Printf("ignoring a malformed message from the backend: %v", err)
 			continue
 		}
 		switch m.Type {
@@ -242,9 +294,12 @@ func (s *session) run(parent context.Context) error {
 			// The Kubernetes proxy is running and the connector can host ships.
 			s.send(map[string]any{"type": "ready"})
 		case "provision":
+			s.cfg.emit(shipEvent{id: m.ShipID, name: m.Name, phase: shipProvisioning, label: m.Label, length: m.Length, hits: m.Hits})
 			s.inOrder(m.ShipID, func() { s.provision(m.ShipID, m.Name) })
 		case "destroy":
 			s.inOrder(m.ShipID, func() { s.destroy(m.ShipID, m.Name) })
+		case "damage":
+			s.cfg.emit(damageEvent{m.ShipID, m.Hits})
 		case "challenge":
 			go s.mine(m)
 		case "probe":
@@ -295,6 +350,7 @@ func (s *session) provision(shipID, name string) {
 	t, err := s.cfg.kube.createShip(ctx, shipID, name)
 	cancel()
 	if err != nil {
+		s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipFailed, detail: err.Error()})
 		s.send(map[string]any{"type": "provisioned", "shipId": shipID, "ok": false, "error": truncate(err.Error())})
 		return
 	}
@@ -303,6 +359,7 @@ func (s *session) provision(shipID, name string) {
 	} else {
 		log.Printf("[%s] ship %s: miner deployment created", t, name)
 	}
+	s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipBooting, target: t.String()})
 	s.send(map[string]any{"type": "provisioned", "shipId": shipID, "ok": true, "detail": t.String()})
 	s.watchShip(shipID, t)
 }
@@ -316,13 +373,16 @@ func (s *session) destroy(shipID, name string) {
 		sh.cancel()
 	}
 	log.Printf("ship %s sunk", name)
+	s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipSinking})
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	err := s.cfg.kube.sinkShip(ctx, shipID, name)
 	cancel()
 	if err != nil {
+		s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipFailed, detail: "sinking: " + err.Error()})
 		s.send(map[string]any{"type": "destroyed", "shipId": shipID, "ok": false, "error": truncate(err.Error())})
 		return
 	}
+	s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipSunk})
 	s.send(map[string]any{"type": "destroyed", "shipId": shipID, "ok": true})
 }
 
@@ -338,6 +398,7 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 
 	go func() {
 		var last *bool
+		lastDetail := ""
 		ticker := time.NewTicker(s.every)
 		defer ticker.Stop()
 		for {
@@ -347,9 +408,21 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 			if ctx.Err() != nil {
 				return
 			}
-			if last == nil || *last != ready {
-				s.send(map[string]any{"type": "status", "shipId": shipID, "ready": ready, "detail": detail})
-				last = &ready
+			if changed := last == nil || *last != ready; changed || detail != lastDetail {
+				phase := shipMining
+				switch {
+				case !ready && (last == nil || !*last):
+					phase = shipBooting
+				case !ready:
+					phase = shipWaiting
+				}
+				// The dashboard also learns why a ship is stuck (a failing image
+				// pull, ...); the backend only needs the ready changes.
+				s.cfg.emit(shipEvent{id: shipID, phase: phase, target: t.String(), detail: detail})
+				if changed {
+					s.send(map[string]any{"type": "status", "shipId": shipID, "ready": ready, "detail": detail})
+				}
+				last, lastDetail = &ready, detail
 			}
 			select {
 			case <-ctx.Done():
@@ -397,12 +470,14 @@ func (s *session) mine(m inbound) {
 	}
 	if nonce != "" {
 		s.send(map[string]any{"type": "solution", "shipId": m.ShipID, "challengeId": m.ChallengeID, "nonce": nonce})
+		s.cfg.emit(minedEvent{m.ShipID})
 	}
 }
 
+// truncate shortens msg to at most 300 bytes without splitting a character.
 func truncate(msg string) string {
-	if len(msg) > 300 {
-		return msg[:300]
+	if len(msg) <= 300 {
+		return msg
 	}
-	return msg
+	return strings.ToValidUTF8(msg[:300], "")
 }

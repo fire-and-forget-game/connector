@@ -24,9 +24,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +70,11 @@ type kube struct {
 	assigned map[string]string
 	// unusable are picked workloads that are gone or belong to another fleet.
 	unusable map[string]bool
+}
+
+// withAPI is k with the same fleet and picks, talking through another proxy.
+func (k *kube) withAPI(api string) *kube {
+	return &kube{api: api, http: k.http, minerImage: k.minerImage, pullPolicy: k.pullPolicy, fleet: k.fleet, chosen: k.chosen}
 }
 
 // pullPolicy is Always for an image whose tag moves (latest or none), so nodes
@@ -119,7 +125,10 @@ func (k *kube) do(ctx context.Context, method, path, contentType string, body an
 		return err
 	}
 	defer res.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	if err != nil {
+		return fmt.Errorf("%s %s: reading the response: %w", method, path, err)
+	}
 	if res.StatusCode == http.StatusNotFound {
 		return errNotFound
 	}
@@ -168,11 +177,7 @@ type deployment struct {
 }
 
 func (d deployment) target(attached bool) shipTarget {
-	keys := make([]string, 0, len(d.Spec.Selector.MatchLabels))
-	for key := range d.Spec.Selector.MatchLabels {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(d.Spec.Selector.MatchLabels))
 	parts := make([]string, len(keys))
 	for i, key := range keys {
 		parts[i] = key + "=" + d.Spec.Selector.MatchLabels[key]
@@ -450,7 +455,7 @@ func (k *kube) removeFleet(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	for _, d := range list.Items {
-		if err := k.do(ctx, http.MethodDelete, base+"/"+d.Metadata.Name, "", nil, nil); !errors.Is(err, errNotFound) {
+		if err := k.do(ctx, http.MethodDelete, base+"/"+d.Metadata.Name, "", nil, nil); err != nil && !errors.Is(err, errNotFound) {
 			errs = append(errs, err)
 		}
 	}
@@ -505,7 +510,18 @@ type pod struct {
 			Name         string `json:"name"`
 			Ready        bool   `json:"ready"`
 			RestartCount int    `json:"restartCount"`
+			State        struct {
+				Waiting *struct {
+					Reason  string `json:"reason"`
+					Message string `json:"message"`
+				} `json:"waiting"`
+			} `json:"state"`
 		} `json:"containerStatuses"`
+		Conditions []struct {
+			Type    string `json:"type"`
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		} `json:"conditions"`
 	} `json:"status"`
 }
 
@@ -516,6 +532,45 @@ func (p pod) minerReady() bool {
 		}
 	}
 	return false
+}
+
+// minerProblem says why the pod's miner is not running yet, e.g.
+// "ImagePullBackOff: ...", or "" when it is merely starting.
+func (p pod) minerProblem() string {
+	for _, c := range p.Status.ContainerStatuses {
+		if w := c.State.Waiting; c.Name == minerContainer && w != nil && w.Reason != "" && w.Reason != "ContainerCreating" {
+			switch {
+			case w.Message == "":
+				return w.Reason
+			case w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff":
+				return w.Reason + ": " + pullCause(w.Message)
+			}
+			return w.Reason + ": " + w.Message
+		}
+	}
+	for _, c := range p.Status.Conditions {
+		if c.Type == "PodScheduled" && c.Status == "False" && c.Message != "" {
+			return "not scheduled: " + c.Message
+		}
+	}
+	return ""
+}
+
+// pullCause shortens a failed pull to the image and the cause, which the
+// container runtime puts last: `failed to pull and unpack image "x": failed to
+// resolve reference "x": ...: 403 Forbidden` becomes `"x": 403 Forbidden`.
+func pullCause(msg string) string {
+	i := strings.LastIndex(msg, ": ")
+	if i < 0 {
+		return msg
+	}
+	cause := msg[i+2:]
+	if _, rest, ok := strings.Cut(msg, `"`); ok {
+		if image, _, ok := strings.Cut(rest, `"`); ok {
+			return image + ": " + cause
+		}
+	}
+	return cause
 }
 
 func (k *kube) pods(ctx context.Context, t shipTarget) ([]pod, error) {
@@ -540,6 +595,11 @@ func (k *kube) shipReady(ctx context.Context, t shipTarget) (bool, string) {
 		}
 	}
 	if ready == 0 {
+		for _, p := range pods {
+			if problem := p.minerProblem(); problem != "" {
+				return false, problem
+			}
+		}
 		return false, fmt.Sprintf("waiting for a ready miner in %s", t)
 	}
 	return true, fmt.Sprintf("%d pod(s) mining in %s", ready, t)
