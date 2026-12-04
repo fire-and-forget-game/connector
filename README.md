@@ -19,6 +19,7 @@ The scripts are `install.sh` and `install.ps1` in this repository. You also need
 ## Use
 
 ```bash
+faf-connector play                               # play the whole game in this terminal
 faf-connector                                    # asks for everything below
 faf-connector --server … --eks [--region R]      # a new AWS EKS Auto Mode cluster
 faf-connector --server … --context <ctx>         # an existing cluster (or --kubeconfig <file>)
@@ -34,6 +35,10 @@ faf-connector --plain --server … --context <ctx> --ships shop/web,shop/worker
 ```
 
 When the game ends the backend retires the pairing code, and the connector deletes the cluster it made or restores the workloads it borrowed. Ctrl-C does the same (`--keep` keeps everything), and running the command again with the same code resumes a fleet whose game is still active.
+
+### Play in the terminal
+
+`faf-connector play` is a complete game client for the terminal: it creates or joins a game (`--server` picks the site, default fire-and-forget.app), lets you place the fleet on a board with the arrow keys, deploys it and plays the battle with shots and power-ups, while it runs the fleet's connector itself, so one terminal is all a player needs. Terminal and browser players can play against each other. Before the game it asks where the fleet runs, as above, or whether you run the connector elsewhere and only need its pairing code. The captain ID behind your bank, your name and the running game are kept in your user config directory (`fire-and-forget/client.json`): Ctrl-C leaves a game, which removes your fleet, and `faf-connector play` resumes it; `q` abandons it.
 
 ### New cluster: k3d or EKS
 
@@ -58,6 +63,7 @@ Requirements: Go 1.26+, [GoReleaser](https://goreleaser.com) for the release bui
 | `main.go`                                                           | Flags, the tunnel session and the messages with the backend |
 | `local.go`, `eks.go`, `pick.go`, `kube.go`                          | The cluster: k3d, EKS, picked workloads, the Kubernetes API |
 | `wizard.go`, `dashboard.go`, `events.go`                            | The setup questions and the live dashboard (Charm)          |
+| `play.go`, `game.go`, `gamenet.go`, `gameui.go`, `gameview.go`      | `faf-connector play`: the game client for the terminal      |
 | `miner/`, `pow/`                                                    | The miner and the proof of work it solves                   |
 
 ```bash

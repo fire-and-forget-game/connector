@@ -95,7 +95,7 @@ main() {
 	*) say "$dir is not on your PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
 	esac
 	command -v kubectl >/dev/null 2>&1 || say "the connector also needs kubectl: https://kubernetes.io/docs/tasks/tools/"
-	say "next: run faf-connector (it asks for your token), or the command shown in the game"
+	say "next: run faf-connector play to play in this terminal, or the command shown in the browser game"
 }
 
 main "$@"
