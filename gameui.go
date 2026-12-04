@@ -340,7 +340,7 @@ func (u *gameUI) setupKey(k string) tea.Cmd {
 			u.note("Place all your ships first", true)
 			return nil
 		}
-		return tea.Sequence(u.sendPlacements(), u.send(map[string]any{"type": "deploy", "infra": map[string]string{"kind": "connector"}}))
+		return tea.Sequence(u.sendPlacements(), u.send(map[string]any{"type": "deploy"}))
 	default:
 		if n, err := strconv.Atoi(k); err == nil && n >= 1 && n <= len(fleet) {
 			u.active = n - 1
