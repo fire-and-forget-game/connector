@@ -83,7 +83,16 @@ type config struct {
 	notify func(any)
 }
 
+func versionInfo() string {
+	return fmt.Sprintf("faf-connector %s\nminer         %s\nplatform      %s/%s (%s)",
+		version, defaultMinerImage(), runtime.GOOS, runtime.GOARCH, runtime.Version())
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println(versionInfo())
+		return
+	}
 	var (
 		c     config
 		local localOptions
@@ -99,7 +108,7 @@ func main() {
 	flag.BoolVar(&local.keep, "keep", false, "keep the fleet's cluster (or your picked workloads' changes) when the connector stops")
 	flag.BoolVar(&local.importImgs, "import", false, "k3d only: import a locally built miner image instead of pulling it")
 	plain := flag.Bool("plain", false, "no interactive setup and dashboard, just log lines (the default without a terminal)")
-	showVersion := flag.Bool("version", false, "print the version and exit")
+	showVersion := flag.Bool("version", false, "print just the version number and exit (`version` shows more)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
