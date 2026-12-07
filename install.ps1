@@ -1,4 +1,5 @@
-# Installs faf-connector from the GitHub releases on Windows:
+# Installs faf-connector from the GitHub releases on Windows (run it again to
+# update):
 #
 #   irm https://fire-and-forget.app/connector.ps1 | iex
 #
@@ -18,7 +19,8 @@
   $arch = switch ($machine) {
     'AMD64' { 'amd64' }
     'ARM64' { 'arm64' }
-    default { throw "faf: unsupported architecture: $machine (amd64 and arm64 are supported)" }
+    'X86' { '386' }
+    default { throw "faf: unsupported architecture: $machine (amd64, arm64 and 386 are supported)" }
   }
   $asset = "faf-connector-windows-$arch.exe"
 

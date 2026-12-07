@@ -1,4 +1,4 @@
-// faf-connector runs a Fire & Forget fleet from the player's machine: it dials
+// faf-connector runs a Fire and Forget fleet from the player's machine: it dials
 // the backend and drives the fleet's Kubernetes cluster with the player's own
 // credentials, so neither the backend nor anything in the cluster ever sees
 // them. Every ship is a Deployment whose pods carry the faf-miner.

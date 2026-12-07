@@ -1,6 +1,6 @@
 # faf-connector
 
-The connector and miner of [Fire & Forget](https://github.com/fire-and-forget-game/app), a Battleship game whose ships are real Kubernetes workloads.
+The connector and miner of [Fire and Forget](https://github.com/fire-and-forget-game/app), a Battleship game whose ships are real Kubernetes workloads.
 
 - `faf-connector` runs on the player's machine. It dials the game's backend, creates (or attaches to) the fleet's cluster, runs one Deployment per ship, reports whether each ship's miner is ready and forwards the backend's mining challenges to it. It talks to the cluster through `kubectl proxy`, so any kubeconfig works, and the backend never sees cloud or cluster credentials.
 - `faf-miner` (`miner/`) is the container in every ship pod. It solves the proof-of-work challenges the connector hands it.
@@ -13,6 +13,8 @@ The installers fetch the release for your platform and check it against `SHA256S
 curl -fsSL https://fire-and-forget.app/connector | sh        # Linux, macOS
 irm https://fire-and-forget.app/connector.ps1 | iex          # Windows PowerShell
 ```
+
+Builds exist for Linux (amd64, arm64, arm, 386, riscv64), macOS (amd64, arm64) and Windows (amd64, arm64, 386); the scripts detect yours. To update, run the installer again.
 
 The scripts are `install.sh` and `install.ps1` in this repository. You also need `kubectl`, plus Docker or Podman and [k3d](https://k3d.io) for a new local cluster, or [eksctl](https://eksctl.io) and the aws CLI for EKS.
 

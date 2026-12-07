@@ -254,7 +254,7 @@ func (d *dashboard) render() string {
 }
 
 func (d *dashboard) header(w int) string {
-	title := d.st.title.Render("FIRE & FORGET") + d.st.faint.Render("  connector "+version)
+	title := d.st.title.Render("FIRE and FORGET") + d.st.faint.Render("  connector "+version)
 	status := d.connBadge()
 	gap := max(w-lipgloss.Width(title)-lipgloss.Width(status), 1)
 	where := d.st.faint.Render(ansi.Truncate(d.where+" · "+d.server, w, "…"))
@@ -457,7 +457,7 @@ func newStyles(isDark bool) styles {
 // wizardBanner heads the setup questions.
 func wizardBanner() string {
 	st := newStyles(lipgloss.HasDarkBackground(os.Stdin, os.Stdout))
-	return "\n" + st.title.Render("FIRE & FORGET") + st.faint.Render("  connector "+version) + "\n"
+	return "\n" + st.title.Render("FIRE and FORGET") + st.faint.Render("  connector "+version) + "\n"
 }
 
 // lineWriter turns writes (log lines, tool output) into whole lines for the
