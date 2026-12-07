@@ -13,13 +13,13 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/fire-and-forget-game/connector/pow"
 )
 
@@ -72,7 +72,7 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	log.Printf("miner listening on %s", *addr)
+	log.Infof("miner listening on %s", *addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +19,8 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"charm.land/log/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -63,10 +64,11 @@ func runDashboard(ctx context.Context, cancel context.CancelFunc, c config, o lo
 	p := tea.NewProgram(d)
 	// The terminal belongs to the dashboard now: logs and tool output go to it.
 	// (Nothing in Update may log: Send would wait for Update itself.)
-	out := &lineWriter{send: func(line string) { p.Send(logMsg{time.Now(), line}) }}
-	log.SetFlags(0)
-	log.SetOutput(out)
-	toolOutput = out
+	send := func(line string) { p.Send(logMsg{time.Now(), line}) }
+	log.SetOutput(&lineWriter{send: send, keepStyle: true})
+	log.SetColorProfile(colorprofile.Detect(os.Stdout, os.Environ()))
+	log.SetReportTimestamp(false)
+	toolOutput = &lineWriter{send: send}
 	c.notify = func(e any) { p.Send(e) }
 
 	go func() {
@@ -76,7 +78,8 @@ func runDashboard(ctx context.Context, cancel context.CancelFunc, c config, o lo
 	_, runErr := p.Run()
 
 	log.SetOutput(os.Stderr)
-	log.SetFlags(log.LstdFlags)
+	log.SetColorProfile(colorprofile.Detect(os.Stderr, os.Environ()))
+	log.SetReportTimestamp(true)
 	fmt.Println(d.summary())
 	switch {
 	case runErr != nil:
@@ -462,10 +465,12 @@ func wizardBanner() string {
 
 // lineWriter turns writes (log lines, tool output) into whole lines for the
 // dashboard. Tools may redraw a line with \r; each version becomes a line.
+// Escape sequences are stripped unless keepStyle is set (the logger's colours).
 type lineWriter struct {
-	mu   sync.Mutex
-	buf  []byte
-	send func(line string)
+	mu        sync.Mutex
+	buf       []byte
+	send      func(line string)
+	keepStyle bool
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
@@ -477,7 +482,11 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 		if i < 0 {
 			break
 		}
-		line := strings.TrimSpace(ansi.Strip(string(w.buf[:i])))
+		line := string(w.buf[:i])
+		if !w.keepStyle {
+			line = ansi.Strip(line)
+		}
+		line = strings.TrimSpace(line)
 		w.buf = w.buf[i+1:]
 		if line != "" {
 			w.send(line)

@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"maps"
 	"net/http"
 	"net/url"
@@ -31,6 +30,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"charm.land/log/v2"
 )
 
 const (
@@ -201,12 +202,12 @@ func (k *kube) loadAssignments(ctx context.Context) {
 		d, err := k.getDeployment(ctx, w.namespace, w.name)
 		switch {
 		case err != nil:
-			log.Printf("picked workload %s: %v; it will not be used", w, err)
+			log.Warnf("picked workload %s: %v; it will not be used", w, err)
 			k.unusable[w.String()] = true
 		case d.Metadata.Annotations[annFleet] == k.fleet && d.Metadata.Annotations[annShipID] != "":
 			k.assigned[d.Metadata.Annotations[annShipID]] = w.String()
 		case d.Metadata.Annotations[annFleet] != "" && d.Metadata.Annotations[annShipID] != "":
-			log.Printf("picked workload %s is a ship of fleet %s; it will not be used", w, d.Metadata.Annotations[annFleet])
+			log.Warnf("picked workload %s is a ship of fleet %s; it will not be used", w, d.Metadata.Annotations[annFleet])
 			k.unusable[w.String()] = true
 		}
 	}
@@ -318,7 +319,7 @@ func (k *kube) createShip(ctx context.Context, shipID, name string) (shipTarget,
 		if !fresh {
 			return shipTarget{}, fmt.Errorf("workload %s: %w", key, err)
 		}
-		log.Printf("workload %s cannot be a ship (%v); trying the next", key, err)
+		log.Warnf("workload %s cannot be a ship (%v); trying the next", key, err)
 		k.release(shipID, key)
 	}
 	return shipTarget{}, errors.New("none of the picked workloads can be used; restart the connector and pick others")
@@ -474,7 +475,7 @@ func (k *kube) restoreAll(ctx context.Context) error {
 		Items []deployment `json:"items"`
 	}
 	if err := k.do(ctx, http.MethodGet, "/apis/apps/v1/deployments", "", nil, &all); err != nil {
-		log.Printf("cannot list deployments across namespaces (%v); restoring the current picks only", err)
+		log.Warnf("cannot list deployments across namespaces (%v); restoring the current picks only", err)
 	}
 	for _, d := range all.Items {
 		if d.Metadata.Annotations[annFleet] == k.fleet {

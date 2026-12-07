@@ -9,11 +9,12 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"charm.land/log/v2"
 )
 
 // createEKS creates (or, on a restart, reuses) the fleet's cluster and returns
@@ -35,7 +36,7 @@ func createEKS(ctx context.Context, name, region string) (string, error) {
 	kubeconfig := filepath.Join(dir, name+".kubeconfig")
 
 	if _, err := run(ctx, time.Minute, "eksctl", withRegion(region, "get", "cluster", "--name", name)...); err == nil {
-		log.Printf("reusing EKS cluster %s", name)
+		log.Infof("reusing EKS cluster %s", name)
 		out, err := run(ctx, time.Minute, "eksctl", withRegion(region, "utils", "write-kubeconfig", "--cluster", name, "--kubeconfig", kubeconfig)...)
 		if err != nil {
 			return "", fmt.Errorf("writing the kubeconfig: %s", lastLine(out, err))
@@ -43,7 +44,7 @@ func createEKS(ctx context.Context, name, region string) (string, error) {
 		return kubeconfig, nil
 	}
 
-	log.Printf("creating EKS Auto Mode cluster %s (takes ~15 minutes, billed to your AWS account)", name)
+	log.Infof("creating EKS Auto Mode cluster %s (takes ~15 minutes, billed to your AWS account)", name)
 	if err := stream(ctx, 45*time.Minute, "eksctl", withRegion(region, "create", "cluster", "--name", name,
 		"--enable-auto-mode", "--kubeconfig", kubeconfig, "--tags", "app=fire-and-forget")...); err != nil {
 		return "", fmt.Errorf("creating the EKS cluster: %w", err)
@@ -53,9 +54,9 @@ func createEKS(ctx context.Context, name, region string) (string, error) {
 
 // deleteEKS deletes the fleet's cluster, so it stops costing money.
 func deleteEKS(name, region string) {
-	log.Printf("deleting EKS cluster %s (takes a few minutes)", name)
+	log.Infof("deleting EKS cluster %s (takes a few minutes)", name)
 	if err := stream(context.Background(), 45*time.Minute, "eksctl", withRegion(region, "delete", "cluster", "--name", name, "--wait")...); err != nil {
-		log.Printf("could not delete it, run `eksctl delete cluster --name %s`: %v", name, err)
+		log.Warnf("could not delete it, run `eksctl delete cluster --name %s`: %v", name, err)
 	}
 }
 
