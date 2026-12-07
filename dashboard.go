@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"log"
 	"os"
 	"slices"
@@ -414,11 +415,11 @@ func (d *dashboard) summary() string {
 // displayName turns a ship's resource name ("faf-<game>-<slot>-patrol-boat")
 // into its name in the game, for backends that do not send the label.
 func displayName(name string) string {
-	parts := strings.SplitN(name, "-", 4)
-	if len(parts) != 4 || parts[0] != "faf" {
+	m := shipResource.FindStringSubmatch(name)
+	if m == nil {
 		return name
 	}
-	words := strings.Split(parts[3], "-")
+	words := strings.Split(m[2], "-")
 	for i, w := range words {
 		if w != "" {
 			words[i] = strings.ToUpper(w[:1]) + w[1:]
@@ -435,6 +436,8 @@ func pad(s string, width int) string {
 
 type styles struct {
 	title, heading, bold, faint, accent, ok, warn, bad, box lipgloss.Style
+	// area tints the cells an area power-up would cover.
+	area color.Color
 }
 
 func newStyles(isDark bool) styles {
@@ -451,6 +454,7 @@ func newStyles(isDark bool) styles {
 		warn:    lipgloss.NewStyle().Foreground(ld(lipgloss.Color("#9a6700"), lipgloss.Color("#d29922"))),
 		bad:     lipgloss.NewStyle().Foreground(ld(lipgloss.Color("#cf222e"), lipgloss.Color("#f85149"))),
 		box:     lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(faint).Padding(0, 1),
+		area:    ld(lipgloss.Color("#ddf4ff"), lipgloss.Color("#1f3a5f")),
 	}
 }
 

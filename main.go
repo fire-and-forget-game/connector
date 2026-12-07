@@ -4,8 +4,11 @@
 // them. Every ship is a Deployment whose pods carry the faf-miner.
 //
 // In a terminal it asks for whatever the flags leave open (wizard.go) and then
-// shows the fleet live (dashboard.go); without one, or with --plain, it logs:
+// shows the fleet live (dashboard.go); without one, or with --plain, it logs.
+// `faf-connector play` plays the whole game in the terminal (play.go) and runs
+// the fleet on the side.
 //
+//	faf-connector play                                  play in the terminal
 //	faf-connector                                       ask for everything
 //	faf-connector --server URL                          a new k3d cluster
 //	faf-connector ... --eks [--region R]                a new EKS Auto Mode cluster (eksctl)
@@ -88,7 +91,21 @@ func main() {
 		c     config
 		local localOptions
 	)
-	flag.StringVar(&c.server, "server", os.Getenv("FAF_SERVER"), "backend tunnel URL, e.g. wss://fire-and-forget.app/tunnel")
+	args := os.Args[1:]
+	play := len(args) > 0 && args[0] == "play"
+	if play {
+		args = args[1:]
+	}
+	flag.Usage = func() {
+		fmt.Fprint(flag.CommandLine.Output(), `Usage:
+  faf-connector play [flags]  play Fire & Forget in this terminal; it runs your fleet too
+  faf-connector [flags]       run the fleet of a game you play in the browser
+
+Flags:
+`)
+		flag.PrintDefaults()
+	}
+	flag.StringVar(&c.server, "server", os.Getenv("FAF_SERVER"), "backend tunnel URL, e.g. wss://fire-and-forget.app/tunnel (play: the site, e.g. https://fire-and-forget.app)")
 	flag.StringVar(&c.token, "token", os.Getenv("FAF_TOKEN"), "pairing code shown in the game (default: $FAF_TOKEN, else asked for); other users can read it with ps")
 	flag.StringVar(&local.kubeContext, "context", "", "attach to this existing kubectl context instead of creating a cluster")
 	flag.StringVar(&local.kubeconfig, "kubeconfig", "", "attach to an existing cluster with this kubeconfig (its current context, unless --context)")
@@ -100,7 +117,7 @@ func main() {
 	flag.BoolVar(&local.importImgs, "import", false, "k3d only: import a locally built miner image instead of pulling it")
 	plain := flag.Bool("plain", false, "no interactive setup and dashboard, just log lines (the default without a terminal)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Parse()
+	_ = flag.CommandLine.Parse(args)
 	if *showVersion {
 		fmt.Println(version)
 		return
@@ -115,14 +132,28 @@ func main() {
 	})
 	setupToolEnv()
 	interactive := !*plain && isTerminal(os.Stdin) && isTerminal(os.Stdout)
+	if play && !interactive {
+		log.Fatal("play needs a terminal")
+	}
 	if interactive {
-		if err := runWizard(&c, &local); err != nil {
-			if errors.Is(err, huh.ErrUserAborted) {
-				os.Exit(130)
-			}
-			log.Fatal(err)
-		}
-	} else {
+		fmt.Println(wizardBanner())
+	}
+	if interactive && !play && c.token == "" && !local.eks && !local.existing() {
+		// Nothing says which of the two this is.
+		mode := "play"
+		err := runForm(huh.NewGroup(huh.NewSelect[string]().
+			Title("What do you want to do?").
+			Options(
+				huh.NewOption("Play Fire & Forget in this terminal", "play"),
+				huh.NewOption("Run the fleet of a game I play in the browser (needs its pairing code)", "connect"),
+			).
+			Value(&mode)))
+		exitOnAbort(err)
+		play = mode == "play"
+	}
+	if interactive && !play {
+		exitOnAbort(runWizard(&c, &local))
+	} else if !play {
 		if c.server == "" {
 			flag.Usage()
 			os.Exit(2)
@@ -154,12 +185,23 @@ func main() {
 		cancel()
 	}()
 	var err error
-	if interactive {
+	switch {
+	case play:
+		err = runPlay(ctx, c.server, local)
+	case interactive:
 		err = runDashboard(ctx, cancel, c, local)
-	} else {
+	default:
 		err = runLocal(ctx, c, local)
 	}
-	if err != nil {
+	exitOnAbort(err)
+}
+
+// exitOnAbort ends the connector on an error; a cancelled question ends it quietly.
+func exitOnAbort(err error) {
+	switch {
+	case errors.Is(err, huh.ErrUserAborted):
+		os.Exit(130)
+	case err != nil:
 		log.Fatal(err)
 	}
 }

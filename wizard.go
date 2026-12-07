@@ -38,8 +38,6 @@ func runForm(groups ...*huh.Group) error {
 }
 
 func runWizard(c *config, o *localOptions) error {
-	fmt.Println(wizardBanner())
-
 	var fields []huh.Field
 	if c.token == "" {
 		fields = append(fields, huh.NewInput().
@@ -87,7 +85,7 @@ func runWizard(c *config, o *localOptions) error {
 
 	switch infra {
 	case infraExisting:
-		return setupExisting(o, fleetName(c.token))
+		return setupExisting(o, fleetName(c.token), 0)
 	case infraEKS:
 		o.eks = true
 		return setupEKS(o)
@@ -146,7 +144,9 @@ func hasContainerRuntime() bool {
 // ---------------------------------------------------------------------------
 // Existing cluster
 
-func setupExisting(o *localOptions, fleet string) error {
+// setupExisting asks for the existing cluster and its ships. fleet is empty
+// while the game has not made the fleet yet; need is the fleet's size, if known.
+func setupExisting(o *localOptions, fleet string, need int) error {
 	if o.kubeconfig == "" && o.kubeContext == "" {
 		o.kubeconfig = defaultKubeconfig()
 		err := runForm(huh.NewGroup(huh.NewInput().
@@ -203,7 +203,7 @@ func setupExisting(o *localOptions, fleet string) error {
 	if err != nil {
 		return err
 	}
-	picks, err := pickShips(all, fleet, o.clusterLabel())
+	picks, err := pickShips(all, fleet, o.clusterLabel(), need)
 	if err != nil {
 		return err
 	}
@@ -245,7 +245,7 @@ func kubeContexts(target []string) ([]string, string, error) {
 
 // pickShips asks which of the cluster's Deployments become ships. Those this
 // fleet used before are picked already, so a restart only needs Enter.
-func pickShips(all []workload, fleet, cluster string) ([]string, error) {
+func pickShips(all []workload, fleet, cluster string, need int) ([]string, error) {
 	var opts []huh.Option[string]
 	hidden := 0
 	for _, w := range all {
@@ -267,10 +267,16 @@ func pickShips(all []workload, fleet, cluster string) ([]string, error) {
 	}
 	desc := "Each one gets the faf-miner sidecar (a rolling restart), is scaled to 0 when its ship sinks,\n" +
 		"and is restored after the game. Pick at least as many as your fleet has ships."
+	if need > 0 {
+		desc = strings.Replace(desc, "as many as your fleet has ships", fmt.Sprintf("%d, one per ship", need), 1)
+	}
 	if hidden > 0 {
 		desc += fmt.Sprintf("\n%d deployment(s) are hidden because another fleet uses them.", hidden)
 	}
-	picks := previousPicks(all, fleet)
+	var picks []string
+	if fleet != "" {
+		picks = previousPicks(all, fleet)
+	}
 	err := runForm(huh.NewGroup(huh.NewMultiSelect[string]().
 		Title("Which deployments become ships?").
 		Description(desc).
@@ -281,6 +287,9 @@ func pickShips(all []workload, fleet, cluster string) ([]string, error) {
 		Validate(func(p []string) error {
 			if len(p) == 0 {
 				return errors.New("pick at least one (space selects)")
+			}
+			if len(p) < need {
+				return fmt.Errorf("pick at least %d, one per ship (%d picked)", need, len(p))
 			}
 			return nil
 		})))
