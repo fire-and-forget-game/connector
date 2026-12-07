@@ -121,3 +121,39 @@ jobs:
       - uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: dist/SHA256SUMS
+
+  # The published release, installed the way users do it: the scripts from this
+  # tag against the release just published, on every platform they support.
+  smoke:
+    name: Smoke-test installers (${{ matrix.os }})
+    needs: release
+    if: ${{ inputs.tag != '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    env:
+      FAF_VERSION: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - name: Choose the install directory
+        shell: bash
+        run: echo "FAF_INSTALL_DIR=$RUNNER_TEMP/faf-bin" >> "$GITHUB_ENV"
+      - name: install.sh
+        if: ${{ runner.os != 'Windows' }}
+        run: sh install.sh
+      - name: install.ps1
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: ./install.ps1
+      - name: The installed connector runs and is the released version
+        shell: bash
+        run: |
+          out=$("$FAF_INSTALL_DIR"/faf-connector --version)
+          echo "$out"
+          test "v${out#v}" = "$FAF_VERSION"
