@@ -77,11 +77,17 @@ The wire protocol is defined by the backend, in [`src/server/modules/tunnel/mode
 
 ## Releases
 
-`.github/workflows/connector.yml` tests the connector and builds a snapshot on every change (the binaries are kept as a workflow artifact). Pushing a `v*` tag publishes a release with GoReleaser: the binaries and `SHA256SUMS` on GitHub, with build provenance, and `ghcr.io/fire-and-forget-game/faf-miner` with an SBOM, tagged with the same version and `latest`. A connector vX.Y.Z runs `faf-miner:X.Y.Z`.
+Releases are automated with [release-please](https://github.com/googleapis/release-please). Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org), and because pull requests are squash-merged, the PR title is the commit message, which `.github/workflows/pr-title.yml` checks. On every push to `main`, `.github/workflows/release.yml` keeps a **Release PR** open that bumps the version (`feat` is a minor bump, `fix` a patch, and `!` a breaking change; below 1.0 breaking changes also bump the minor version) and writes `CHANGELOG.md`.
+
+Merging the Release PR tags `vX.Y.Z` and creates the GitHub release. The workflow then publishes it through `.github/workflows/connector.yml` and GoReleaser: the binaries and `SHA256SUMS` on the release, with build provenance, and `ghcr.io/fire-and-forget-game/faf-miner` with an SBOM, tagged with the same version and `latest`. A connector vX.Y.Z runs `faf-miner:X.Y.Z`. Pushes and pull requests only run the tests and build a snapshot (the binaries are kept as a workflow artifact).
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
 gh attestation verify faf-connector-linux-amd64 --repo fire-and-forget-game/connector   # check a download
 ```
 
-The image must be **public** on GHCR (package settings → change visibility), since clusters pull it without credentials.
+To publish (or retry) a release that already has a tag, run the **Connector** workflow by hand and enter the tag.
+
+One-time setup:
+
+- The release GitHub App must be installed on this repository, with the variable `RELEASE_APP_ID` and the secret `RELEASE_APP_PRIVATE_KEY` set (repository or organisation level). The App creates the Release PR, so that it gets CI like any other PR.
+- The miner image must be **public** on GHCR (package settings → change visibility), since clusters pull it without credentials. A package is created by the first release, so do this after it.
