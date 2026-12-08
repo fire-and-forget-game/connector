@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -215,7 +216,7 @@ var toolOutput io.Writer = os.Stderr
 // may be called more than once.
 func startProxy(target []string) (string, func(), error) {
 	pctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(pctx, "kubectl", append(target, "proxy", "--port=0", "--address=127.0.0.1")...)
+	cmd := exec.CommandContext(pctx, "kubectl", slices.Concat(target, []string{"proxy", "--port=0", "--address=127.0.0.1"})...)
 	// Through an io.Pipe (unlike StdoutPipe) Wait lets the reader below finish
 	// instead of closing the pipe under it.
 	out, w := io.Pipe()

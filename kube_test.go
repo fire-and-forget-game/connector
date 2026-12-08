@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -136,7 +137,7 @@ func TestAttachedShipLifecycle(t *testing.T) {
 	if web.annotations[annShipID] != "ship-a" || web.annotations[annFleet] != "faf-1234" {
 		t.Errorf("annotations after inject = %v", web.annotations)
 	}
-	if ok, _ := k.shipReady(ctx, target); !ok {
+	if !k.shipHealth(ctx, target).ready {
 		t.Error("ship with a ready miner should be ready")
 	}
 	if nonce, err := k.solve(ctx, target, "seed", 4); err != nil || nonce != "42" {
@@ -302,18 +303,55 @@ func TestMinerProblem(t *testing.T) {
 		return p
 	}
 	pull := parse(`{"containerStatuses":[{"name":"faf-miner","state":{"waiting":{"reason":"ImagePullBackOff","message":"Back-off pulling image \"ghcr.io/x/faf-miner:latest\""}}}]}`)
-	if got := pull.minerProblem(); got != `ImagePullBackOff: Back-off pulling image "ghcr.io/x/faf-miner:latest"` || !stuck(got) {
-		t.Errorf("image pull: %q", got)
+	if got, stuck := pull.minerProblem(); got != `ImagePullBackOff: Back-off pulling image "ghcr.io/x/faf-miner:latest"` || !stuck {
+		t.Errorf("image pull: %q, stuck %v", got, stuck)
 	}
 	denied := parse(`{"containerStatuses":[{"name":"faf-miner","state":{"waiting":{"reason":"ErrImagePull","message":"failed to pull and unpack image \"ghcr.io/x/faf-miner:latest\": failed to resolve reference \"ghcr.io/x/faf-miner:latest\": failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=x: 403 Forbidden"}}}]}`)
-	if got := denied.minerProblem(); got != "ErrImagePull: ghcr.io/x/faf-miner:latest: 403 Forbidden" {
-		t.Errorf("denied pull: %q", got)
+	if got, stuck := denied.minerProblem(); got != "ErrImagePull: ghcr.io/x/faf-miner:latest: 403 Forbidden" || !stuck {
+		t.Errorf("denied pull: %q, stuck %v", got, stuck)
 	}
-	if got := parse(`{"containerStatuses":[{"name":"faf-miner","state":{"waiting":{"reason":"ContainerCreating"}}}]}`).minerProblem(); got != "" {
-		t.Errorf("a starting container is no problem: %q", got)
+	if got, stuck := parse(`{"containerStatuses":[{"name":"faf-miner","state":{"waiting":{"reason":"ContainerCreating"}}}]}`).minerProblem(); got != "" || stuck {
+		t.Errorf("a starting container is no problem: %q, stuck %v", got, stuck)
+	}
+	// A reason that may pass by itself is reported, but not as stuck.
+	if got, stuck := parse(`{"containerStatuses":[{"name":"faf-miner","state":{"waiting":{"reason":"PodInitializing","message":"init containers running"}}}]}`).minerProblem(); got != "PodInitializing: init containers running" || stuck {
+		t.Errorf("initializing: %q, stuck %v", got, stuck)
 	}
 	unscheduled := parse(`{"conditions":[{"type":"PodScheduled","status":"False","message":"0/1 nodes are available: insufficient cpu"}]}`)
-	if got := unscheduled.minerProblem(); got != "not scheduled: 0/1 nodes are available: insufficient cpu" {
-		t.Errorf("unscheduled: %q", got)
+	if got, stuck := unscheduled.minerProblem(); got != "not scheduled: 0/1 nodes are available: insufficient cpu" || !stuck {
+		t.Errorf("unscheduled: %q, stuck %v", got, stuck)
+	}
+}
+
+func TestDoErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/missing":
+			w.WriteHeader(http.StatusNotFound)
+		case "/huge":
+			w.Write([]byte(`{"items":[`))
+			item := []byte(`"xxxxxx",`) // 9 bytes, so 1/8 more than the limit in total
+			for range maxResponse / 8 {
+				w.Write(item)
+			}
+			w.Write([]byte(`"x"]}`))
+		case "/garbage":
+			w.Write([]byte(`{"items":`))
+		}
+	}))
+	defer srv.Close()
+	k := &kube{api: srv.URL, http: srv.Client()}
+	ctx := context.Background()
+
+	// A 404 still matches errNotFound, and says which request it was.
+	if err := k.do(ctx, http.MethodGet, "/missing", "", nil, nil); !errors.Is(err, errNotFound) || !strings.Contains(err.Error(), "GET /missing") {
+		t.Errorf("404: %v", err)
+	}
+	var out struct{ Items []string }
+	if err := k.do(ctx, http.MethodGet, "/huge", "", nil, &out); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("an oversized response must fail as such, not as cut-off JSON: %v", err)
+	}
+	if err := k.do(ctx, http.MethodGet, "/garbage", "", nil, &out); err == nil || !strings.Contains(err.Error(), "GET /garbage: decoding the response") {
+		t.Errorf("bad JSON: %v", err)
 	}
 }
