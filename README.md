@@ -19,6 +19,7 @@ The scripts are `install.sh` and `install.ps1` in this repository. You also need
 ## Use
 
 ```bash
+faf-connector --version                          # connector version, the miner image it runs, platform
 faf-connector                                    # asks for everything below
 faf-connector --server … --eks [--region R]      # a new AWS EKS Auto Mode cluster
 faf-connector --server … --context <ctx>         # an existing cluster (or --kubeconfig <file>)
