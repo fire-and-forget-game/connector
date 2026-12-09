@@ -89,10 +89,6 @@ func versionInfo() string {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Println(versionInfo())
-		return
-	}
 	var (
 		c     config
 		local localOptions
@@ -108,10 +104,12 @@ func main() {
 	flag.BoolVar(&local.keep, "keep", false, "keep the fleet's cluster (or your picked workloads' changes) when the connector stops")
 	flag.BoolVar(&local.importImgs, "import", false, "k3d only: import a locally built miner image instead of pulling it")
 	plain := flag.Bool("plain", false, "no interactive setup and dashboard, just log lines (the default without a terminal)")
-	showVersion := flag.Bool("version", false, "print just the version number and exit (`version` shows more)")
+	var showVersion bool
+	flag.BoolVar(&showVersion, "version", false, "print the version, the miner image it runs and the platform, then exit")
+	flag.BoolVar(&showVersion, "v", false, "short for --version")
 	flag.Parse()
-	if *showVersion {
-		fmt.Println(version)
+	if showVersion {
+		fmt.Println(versionInfo())
 		return
 	}
 	if local.eks && local.existing() {

@@ -89,7 +89,8 @@ main() {
 	chmod 755 "$tmp/$asset"
 	mv -f "$tmp/$asset" "$dir/faf-connector$ext"
 
-	say "installed $("$dir/faf-connector$ext" --version 2>&1 || echo "$version") to $dir/faf-connector$ext"
+	installed=$("$dir/faf-connector$ext" --version 2>/dev/null | head -n 1)
+	say "installed ${installed:-$version} to $dir/faf-connector$ext"
 	case ":$PATH:" in
 	*":$dir:"*) ;;
 	*) say "$dir is not on your PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
