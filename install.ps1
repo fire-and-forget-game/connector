@@ -19,8 +19,7 @@
   $arch = switch ($machine) {
     'AMD64' { 'amd64' }
     'ARM64' { 'arm64' }
-    'X86' { '386' }
-    default { throw "faf: unsupported architecture: $machine (amd64, arm64 and 386 are supported)" }
+    default { throw "faf: unsupported architecture: $machine (amd64 and arm64 are supported)" }
   }
   $asset = "faf-connector-windows-$arch.exe"
 

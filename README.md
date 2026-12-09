@@ -14,7 +14,7 @@ curl -fsSL https://fire-and-forget.app/connector | sh        # Linux, macOS
 irm https://fire-and-forget.app/connector.ps1 | iex          # Windows PowerShell
 ```
 
-Builds exist for Linux (amd64, arm64, arm, 386, riscv64), macOS (amd64, arm64) and Windows (amd64, arm64, 386); the scripts detect yours. To update, run the installer again.
+Builds exist for Linux, macOS and Windows (amd64, arm64); the scripts detect yours. To update, run the installer again.
 
 The scripts are `install.sh` and `install.ps1` in this repository. You also need `kubectl`, plus Docker or Podman and [k3d](https://k3d.io) for a new local cluster, or [eksctl](https://eksctl.io) and the aws CLI for EKS.
 

@@ -44,24 +44,13 @@ main() {
 	case $(uname -m) in
 	x86_64 | amd64) arch=amd64 ;;
 	aarch64 | arm64) arch=arm64 ;;
-	armv6* | armv7* | armhf | arm) arch=arm ;;
-	i386 | i486 | i586 | i686 | x86) arch=386 ;;
-	riscv64) arch=riscv64 ;;
-	*) fail "unsupported architecture: $(uname -m) (amd64, arm64, arm, 386 and riscv64 are supported)" ;;
+	*) fail "unsupported architecture: $(uname -m) (amd64 and arm64 are supported)" ;;
 	esac
 
 	# A 32-bit userland on a 64-bit kernel reports the kernel's architecture.
-	if [ "$os" = linux ] && [ "$arch" = arm64 ] && [ "$(getconf LONG_BIT 2>/dev/null)" = 32 ]; then
-		arch=arm
+	if [ "$os" = linux ] && [ "$(getconf LONG_BIT 2>/dev/null)" = 32 ]; then
+		fail "no release for 32-bit $(uname -m) userlands"
 	fi
-	if [ "$os" = linux ] && [ "$arch" = amd64 ] && [ "$(getconf LONG_BIT 2>/dev/null)" = 32 ]; then
-		arch=386
-	fi
-
-	case $os-$arch in
-	darwin-arm | darwin-386 | darwin-riscv64 | windows-riscv64)
-		fail "no release for $os/$arch" ;;
-	esac
 
 	# A shell under Rosetta reports x86_64 on Apple silicon; take the native build.
 	if [ "$os" = darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
