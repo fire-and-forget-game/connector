@@ -156,4 +156,6 @@ jobs:
         run: |
           out=$("$FAF_INSTALL_DIR"/faf-connector --version)
           echo "$out"
-          test "v${out#v}" = "$FAF_VERSION"
+          # The first line is "faf-connector X.Y.Z".
+          installed=$(printf '%s\n' "$out" | awk 'NR == 1 { print $2 }')
+          test "v${installed#v}" = "$FAF_VERSION"
