@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (2026-12-07)
+## 0.1.0 (2026-12-08)
 
 
 ### Features
@@ -14,3 +14,5 @@
 ### Bug Fixes
 
 * ask for the pairing code instead of passing it as an argument (fire-and-forget-game/app[#62](https://github.com/fire-and-forget-game/connector/issues/62)) ([5f2641c](https://github.com/fire-and-forget-game/connector/commit/5f2641c9b50c12fc9f7484cee91fb9d58bc39e94))
+
+## Changelog

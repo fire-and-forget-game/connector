@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -30,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -134,7 +134,7 @@ func runLocal(ctx context.Context, c config, o localOptions) error {
 			}()
 		}
 		if o.importImgs {
-			log.Printf("importing the local image %s", o.minerImage)
+			log.Infof("importing the local image %s", o.minerImage)
 			if out, err := run(ctx, 5*time.Minute, "k3d", "image", "import", "-c", fleet, o.minerImage); err != nil {
 				return fmt.Errorf("importing the miner image: %s", toolError(out, err))
 			}
@@ -167,7 +167,7 @@ func runLocal(ctx context.Context, c config, o localOptions) error {
 		load, cancel := context.WithTimeout(ctx, time.Minute)
 		k.loadAssignments(load)
 		cancel()
-		log.Printf("fleet %s on cluster %s, ships: %s", fleet, o.clusterLabel(), strings.Join(names, ", "))
+		log.Infof("fleet %s on cluster %s, ships: %s", fleet, o.clusterLabel(), strings.Join(names, ", "))
 	} else {
 		setup, cancel := context.WithTimeout(ctx, time.Minute)
 		err := k.ensureNamespace(setup)
@@ -175,17 +175,17 @@ func runLocal(ctx context.Context, c config, o localOptions) error {
 		if err != nil {
 			return fmt.Errorf("creating the %s namespace: %w", shipNamespace, err)
 		}
-		log.Printf("fleet %s on its own %s cluster", fleet, c.driver)
+		log.Infof("fleet %s on its own %s cluster", fleet, c.driver)
 	}
 
-	log.Printf("docking with %s. Ctrl-C removes the fleet.", c.server)
+	log.Infof("docking with %s. Ctrl-C removes the fleet.", c.server)
 	c.emit(phaseEvent{""})
 	runAgent(ctx, c)
 	if o.keep {
 		return nil
 	}
 	if o.existing() {
-		log.Printf("restoring your workloads")
+		log.Infof("restoring your workloads")
 		c.emit(phaseEvent{"Restoring your workloads"})
 		// A Ctrl-C in the terminal reached kubectl proxy as well, so restore
 		// through a fresh one.
@@ -200,7 +200,7 @@ func runLocal(ctx context.Context, c config, o localOptions) error {
 		if err := k.withAPI(restoreAPI).removeFleet(cleanup); err != nil {
 			return fmt.Errorf("restoring the fleet (check annotations %s on your deployments): %w", annReplicas, err)
 		}
-		log.Printf("all workloads restored")
+		log.Infof("all workloads restored")
 	}
 	return nil
 }
@@ -248,7 +248,7 @@ func startProxy(target []string) (string, func(), error) {
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			log.Printf("reading the output of kubectl proxy: %v", err)
+			log.Warnf("reading the output of kubectl proxy: %v", err)
 		}
 		// Keep reading, so the proxy never blocks on a full pipe.
 		_, _ = io.Copy(io.Discard, out)
@@ -267,10 +267,10 @@ func startProxy(target []string) (string, func(), error) {
 
 func createK3d(ctx context.Context, name string) error {
 	if _, err := run(ctx, 30*time.Second, "k3d", "cluster", "get", name); err == nil {
-		log.Printf("reusing k3d cluster %s", name)
+		log.Infof("reusing k3d cluster %s", name)
 		return nil
 	}
-	log.Printf("creating k3d cluster %s (one k3s node, takes ~30s)", name)
+	log.Infof("creating k3d cluster %s (one k3s node, takes ~30s)", name)
 	out, err := run(ctx, 5*time.Minute, "k3d", "cluster", "create", name, "--no-lb", "--wait", "--timeout", "240s",
 		"--k3s-arg", "--disable=traefik@server:0",
 		// Lets the kubelet start inside rootless containers; harmless otherwise.
@@ -283,9 +283,9 @@ func createK3d(ctx context.Context, name string) error {
 }
 
 func deleteK3d(name string) {
-	log.Printf("deleting k3d cluster %s", name)
+	log.Infof("deleting k3d cluster %s", name)
 	if out, err := run(context.Background(), 3*time.Minute, "k3d", "cluster", "delete", name); err != nil {
-		log.Printf("could not delete it, run `k3d cluster delete %s`: %s", name, toolError(out, err))
+		log.Warnf("could not delete it, run `k3d cluster delete %s`: %s", name, toolError(out, err))
 	}
 }
 

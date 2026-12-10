@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -20,5 +21,24 @@ func TestReadToken(t *testing.T) {
 		if _, err := readToken(bufio.NewReader(strings.NewReader(in))); err == nil {
 			t.Errorf("readToken(%q) accepted an empty code", in)
 		}
+	}
+}
+
+func TestVersionInfo(t *testing.T) {
+	defer func(v string) { version = v }(version)
+	version = "1.2.3"
+	got := versionInfo()
+	for _, want := range []string{
+		"faf-connector 1.2.3",
+		"ghcr.io/fire-and-forget-game/faf-miner:1.2.3",
+		runtime.GOOS + "/" + runtime.GOARCH,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("versionInfo lacks %q:\n%s", want, got)
+		}
+	}
+	version = "dev"
+	if got := versionInfo(); !strings.Contains(got, "faf-miner:latest") {
+		t.Errorf("a dev build runs the latest miner:\n%s", got)
 	}
 }

@@ -59,7 +59,7 @@
     Write-Host "faf: added $dir to your PATH (new terminals pick it up)"
   }
 
-  Write-Host "faf: installed $(& $bin --version 2>&1) to $bin"
+  Write-Host "faf: installed $(& $bin --version 2>&1 | Select-Object -First 1) to $bin"
   if (-not (Get-Command kubectl -ErrorAction SilentlyContinue)) {
     Write-Host 'faf: the connector also needs kubectl: https://kubernetes.io/docs/tasks/tools/'
   }
