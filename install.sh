@@ -1,5 +1,7 @@
 #!/bin/sh
-# Installs faf-connector from the GitHub releases (Linux, macOS, Git Bash/MSYS):
+# Installs faf-connector from the GitHub releases (Linux, macOS, Git Bash/MSYS).
+# Run it again to update.
+#
 #
 #   curl -fsSL https://fire-and-forget.app/connector | sh
 #
@@ -18,13 +20,7 @@ fail() {
 }
 
 download() { # url dest
-	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
-	elif command -v wget >/dev/null 2>&1; then
-		wget -q -O "$2" "$1"
-	else
-		fail "needs curl or wget"
-	fi
+	curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
 }
 
 sha256() {
@@ -37,7 +33,6 @@ sha256() {
 	fi
 }
 
-# Everything runs inside main, so a download cut off halfway executes nothing.
 main() {
 	case $(uname -s) in
 	Linux) os=linux ;;
@@ -45,11 +40,18 @@ main() {
 	MINGW* | MSYS* | CYGWIN*) os=windows ;;
 	*) fail "unsupported OS: $(uname -s) (Linux, macOS and Windows are supported)" ;;
 	esac
+
 	case $(uname -m) in
 	x86_64 | amd64) arch=amd64 ;;
 	aarch64 | arm64) arch=arm64 ;;
 	*) fail "unsupported architecture: $(uname -m) (amd64 and arm64 are supported)" ;;
 	esac
+
+	# A 32-bit userland on a 64-bit kernel reports the kernel's architecture.
+	if [ "$os" = linux ] && [ "$(getconf LONG_BIT 2>/dev/null)" = 32 ]; then
+		fail "no release for 32-bit $(uname -m) userlands"
+	fi
+
 	# A shell under Rosetta reports x86_64 on Apple silicon; take the native build.
 	if [ "$os" = darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
 		arch=arm64
@@ -85,6 +87,7 @@ main() {
 	else
 		dir=$HOME/.local/bin
 	fi
+
 	mkdir -p "$dir"
 	chmod 755 "$tmp/$asset"
 	mv -f "$tmp/$asset" "$dir/faf-connector$ext"
@@ -95,6 +98,7 @@ main() {
 	*":$dir:"*) ;;
 	*) say "$dir is not on your PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
 	esac
+
 	command -v kubectl >/dev/null 2>&1 || say "the connector also needs kubectl: https://kubernetes.io/docs/tasks/tools/"
 	say "next: run faf-connector (it asks for your token), or the command shown in the game"
 }
