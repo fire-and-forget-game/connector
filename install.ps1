@@ -1,4 +1,5 @@
-# Installs faf-connector from the GitHub releases on Windows:
+# Installs faf-connector from the GitHub releases on Windows (run it again to
+# update):
 #
 #   irm https://fire-and-forget.app/connector.ps1 | iex
 #

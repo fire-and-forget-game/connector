@@ -16,7 +16,7 @@ builds:
     flags: [-trimpath]
     ldflags: ['-s -w -X main.version={{ .Version }}']
     mod_timestamp: '{{ .CommitTimestamp }}'
-  # Only for the image below (ko reuses these settings); not released as files.
+
   - id: miner
     main: ./miner
     binary: faf-miner
@@ -48,7 +48,7 @@ kos:
     sbom: spdx
     labels:
       org.opencontainers.image.source: https://github.com/fire-and-forget-game/connector
-      org.opencontainers.image.description: Fire & Forget proof-of-work miner for ship pods
+      org.opencontainers.image.description: Fire and Forget proof-of-work miner for ship pods
 
 snapshot:
   version_template: '{{ incpatch .Version }}-dev.{{ .ShortCommit }}'
