@@ -78,6 +78,18 @@ go run . --miner-image goreleaser.ko.local:latest --import --server ws://localho
 
 The wire protocol is defined by the backend, in [`src/server/modules/tunnel/model.ts`](https://github.com/fire-and-forget-game/app/blob/main/src/server/modules/tunnel/model.ts). The connector and the backend release independently, so a change to the protocol must keep working with the other side's previous version.
 
+### Modern Go skill
+
+The [JetBrains `use-modern-go` skill](.agents/skills/use-modern-go/SKILL.md) ships with this repository. It selects guidelines for the Go version in `go.mod`.
+
+- **Codex** discovers the skill after cloning. Try `$use-modern-go Review main.go for idiomatic Go without editing it.`
+- **Claude Code** users can run `npx skills install --agent claude-code` once from the repository root, then invoke `/use-modern-go` in Claude Code.
+- **Other agents** that scan `.agents/skills/` can use the skill directly. For other supported agents, substitute their [skills CLI](https://skills.sh/) identifier for `claude-code` above.
+
+The agent runs the included shell or PowerShell launcher automatically. First use requires Go on your PATH and network access to download the pinned CLI into your user cache.
+
+To update the shared skill from [JetBrains](https://github.com/JetBrains/go-modern-guidelines), run `npx skills update use-modern-go -p -y` and review the changes to the skill and `skills-lock.json` together.
+
 ## Releases
 
 Releases are automated with [release-please](https://github.com/googleapis/release-please). Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org), and because pull requests are squash-merged, the PR title is the commit message, which `.github/workflows/pr-title.yml` checks. On every push to `main`, `.github/workflows/release.yml` keeps a **Release PR** open that bumps the version (`feat` is a minor bump, `fix` a patch, and `!` a breaking change; below 1.0 breaking changes also bump the minor version) and writes `CHANGELOG.md`.
