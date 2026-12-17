@@ -78,6 +78,12 @@ go run . --miner-image goreleaser.ko.local:latest --import --server ws://localho
 
 The wire protocol is defined by the backend, in [`src/server/modules/tunnel/model.ts`](https://github.com/fire-and-forget-game/app/blob/main/src/server/modules/tunnel/model.ts). The connector and the backend release independently, so a change to the protocol must keep working with the other side's previous version.
 
+### Modern Go skill
+
+This checkout includes [JetBrains’ `use-modern-go` skill](.agents/skills/use-modern-go/SKILL.md) from [go-modern-guidelines](https://github.com/JetBrains/go-modern-guidelines/tree/155dc7ca10da5e1f6c841503086957b1b37f5815/plugin/skills/use-modern-go). In Codex, open the repository and type `$use-modern-go` to request guidance for the Go version in `go.mod`.
+
+If your agent doesn't scan `.agents/skills/`, copy the entire `use-modern-go` directory into its skills folder (for example, `.claude/skills/` for Claude Code). On first use, the skill needs Go on your PATH and network access to install the pinned CLI in your user cache.
+
 ## Releases
 
 Releases are automated with [release-please](https://github.com/googleapis/release-please). Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org), and because pull requests are squash-merged, the PR title is the commit message, which `.github/workflows/pr-title.yml` checks. On every push to `main`, `.github/workflows/release.yml` keeps a **Release PR** open that bumps the version (`feat` is a minor bump, `fix` a patch, and `!` a breaking change; below 1.0 breaking changes also bump the minor version) and writes `CHANGELOG.md`.
