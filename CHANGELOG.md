@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0](https://github.com/fire-and-forget-game/connector/compare/v0.1.0...v0.2.0) (2026-12-17)
+
+
+### Features
+
+* add installer smoke test ([#11](https://github.com/fire-and-forget-game/connector/issues/11)) ([7045030](https://github.com/fire-and-forget-game/connector/commit/704503053a0d3667054404ff411393f72be1c43e))
+* add version command that displays os, platform and miner image ([#10](https://github.com/fire-and-forget-game/connector/issues/10)) ([ab414c1](https://github.com/fire-and-forget-game/connector/commit/ab414c1b525681b29146377c28579b5d3ce9ce14))
+* expand installer support for more OS/arch combinations ([#6](https://github.com/fire-and-forget-game/connector/issues/6)) ([9ac1d64](https://github.com/fire-and-forget-game/connector/commit/9ac1d64b6751410ad99947aad6171e8969fc7a13))
+* use charm's log instead of standard go logging ([#13](https://github.com/fire-and-forget-game/connector/issues/13)) ([63b65df](https://github.com/fire-and-forget-game/connector/commit/63b65df45ac0ea6aaf00d2d7d5abb46f673369eb))
+
 ## 0.1.0 (2026-12-08)
 
 
