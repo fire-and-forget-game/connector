@@ -80,9 +80,15 @@ The wire protocol is defined by the backend, in [`src/server/modules/tunnel/mode
 
 ### Modern Go skill
 
-This checkout includes [JetBrains’ `use-modern-go` skill](.agents/skills/use-modern-go/SKILL.md) from [go-modern-guidelines](https://github.com/JetBrains/go-modern-guidelines/tree/155dc7ca10da5e1f6c841503086957b1b37f5815/plugin/skills/use-modern-go). In Codex, open the repository and type `$use-modern-go` to request guidance for the Go version in `go.mod`.
+The [JetBrains `use-modern-go` skill](.agents/skills/use-modern-go/SKILL.md) ships with this repository. It selects guidelines for the Go version in `go.mod`.
 
-If your agent doesn't scan `.agents/skills/`, copy the entire `use-modern-go` directory into its skills folder (for example, `.claude/skills/` for Claude Code). On first use, the skill needs Go on your PATH and network access to install the pinned CLI in your user cache.
+- **Codex** discovers the skill after cloning. Try `$use-modern-go Review main.go for idiomatic Go without editing it.`
+- **Claude Code** users can run `npx skills install --agent claude-code` once from the repository root, then invoke `/use-modern-go` in Claude Code.
+- **Other agents** that scan `.agents/skills/` can use the skill directly. For other supported agents, substitute their [skills CLI](https://skills.sh/) identifier for `claude-code` above.
+
+The agent runs the included shell or PowerShell launcher automatically. First use requires Go on your PATH and network access to download the pinned CLI into your user cache.
+
+To update the shared skill from [JetBrains](https://github.com/JetBrains/go-modern-guidelines), run `npx skills update use-modern-go -p -y` and review the changes to the skill and `skills-lock.json` together.
 
 ## Releases
 
