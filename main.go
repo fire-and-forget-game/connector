@@ -183,8 +183,8 @@ func readToken(in *bufio.Reader) (string, error) {
 	return "", errors.New("no pairing code: enter the one the game shows, or set FAF_TOKEN")
 }
 
-// runAgent keeps the tunnel up until the backend ends the game (it then
-// revokes the fleet's token) or the connector is stopped.
+// runAgent keeps the tunnel up across games until the backend terminates the
+// session (e.g. shutdown or expired code) or the connector is stopped.
 func runAgent(ctx context.Context, c config) {
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -193,9 +193,8 @@ func runAgent(ctx context.Context, c config) {
 		if ctx.Err() != nil {
 			break
 		}
-		var fatal *fatalError
-		if errors.As(err, &fatal) {
-			log.Errorf("the backend ended this fleet: %v", fatal)
+		if fatal, ok := errors.AsType[*fatalError](err); ok {
+			log.Errorf("the backend ended this connector session: %v", fatal)
 			c.emit(connEvent{connEnded, fatal.Error()})
 			return
 		}
@@ -236,6 +235,12 @@ type session struct {
 	every  time.Duration
 	ctx    context.Context
 	cancel context.CancelFunc
+	// fleetCtx scopes one game's ships, watchers and mining goroutines so a
+	// release wipes them cleanly without closing the tunnel.
+	fleetCtx    context.Context
+	fleetCancel context.CancelFunc
+	fleetWG     sync.WaitGroup
+	welcomed    bool
 }
 
 func newSession(c config) *session {
@@ -262,7 +267,11 @@ func (s *session) send(v map[string]any) {
 
 func (s *session) run(parent context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(parent)
-	defer s.cancel()
+	s.fleetCtx, s.fleetCancel = context.WithCancel(s.ctx)
+	defer func() {
+		s.cancel()
+		s.stopFleet()
+	}()
 	s.cfg.emit(connEvent{connConnecting, s.cfg.server})
 	dctx, dcancel := context.WithTimeout(s.ctx, 15*time.Second)
 	conn, _, err := websocket.Dial(dctx, s.cfg.server, nil)
@@ -298,8 +307,14 @@ func (s *session) run(parent context.Context) error {
 				s.every = time.Duration(m.StatusIntervalSec) * time.Second
 			}
 			log.Infof("welcome: %d ship(s) known to the backend", len(m.Ships))
-			// The Kubernetes proxy is running and the connector can host ships.
-			s.send(map[string]any{"type": "ready"})
+			if !s.welcomed && len(m.Ships) == 0 {
+				s.wipeFleet("")
+			}
+			s.welcomed = true
+			if s.ctx.Err() == nil {
+				// The Kubernetes proxy is running and the connector can host ships.
+				s.send(map[string]any{"type": "ready"})
+			}
 		case "provision":
 			s.cfg.emit(shipEvent{id: m.ShipID, name: m.Name, phase: shipProvisioning, label: m.Label, length: m.Length, hits: m.Hits})
 			s.inOrder(m.ShipID, func() { s.provision(m.ShipID, m.Name) })
@@ -308,9 +323,16 @@ func (s *session) run(parent context.Context) error {
 		case "damage":
 			s.cfg.emit(damageEvent{m.ShipID, m.Hits})
 		case "challenge":
-			go s.mine(m)
+			fctx := s.fleetCtx
+			s.fleetWG.Go(func() { s.mine(fctx, m) })
 		case "probe":
-			go s.probe(m)
+			fctx := s.fleetCtx
+			s.fleetWG.Go(func() { s.probe(fctx, m) })
+		case "release":
+			s.wipeFleet(m.Reason)
+			if s.ctx.Err() == nil {
+				s.send(map[string]any{"type": "ready"})
+			}
 		case "shutdown":
 			log.Infof("backend asked to shut down: %s", m.Reason)
 			return errors.New("shutdown: " + m.Reason)
@@ -323,6 +345,46 @@ func (s *session) run(parent context.Context) error {
 	}
 }
 
+// stopFleet cancels every goroutine working on the current game's ships and
+// waits for them to exit before clearing local ship state.
+func (s *session) stopFleet() {
+	s.fleetCancel()
+	s.fleetWG.Wait()
+	s.mu.Lock()
+	clear(s.ships)
+	clear(s.queues)
+	s.mu.Unlock()
+}
+
+// wipeFleet tears down the current game's ships/workloads while keeping the
+// cluster and tunnel alive for another round.
+func (s *session) wipeFleet(reason string) {
+	if reason != "" {
+		log.Infof("wiping fleet (%s)", reason)
+	}
+	s.stopFleet()
+	if s.ctx.Err() != nil {
+		return
+	}
+	if s.cfg.kube != nil {
+		s.cfg.emit(phaseEvent{"Cleaning up fleet"})
+		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+		err := s.cfg.kube.removeFleet(ctx)
+		cancel()
+		s.cfg.emit(phaseEvent{""})
+		if s.ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Errorf("cleaning up fleet: %v", err)
+		} else if reason != "" {
+			log.Infof("fleet wiped; ready for the next game")
+		}
+	}
+	s.fleetCtx, s.fleetCancel = context.WithCancel(s.ctx)
+	s.cfg.emit(fleetClearedEvent{})
+}
+
 // ---------------------------------------------------------------------------
 // Ships
 
@@ -330,32 +392,39 @@ func (s *session) run(parent context.Context) error {
 // provision before it, and the sunk ship would be created afterwards.
 func (s *session) inOrder(shipID string, work func()) {
 	s.mu.Lock()
+	fctx := s.fleetCtx
 	q := s.queues[shipID]
 	if q == nil {
 		q = make(chan func(), 16)
 		s.queues[shipID] = q
-		go func() {
+		s.fleetWG.Go(func() {
 			for {
 				select {
-				case <-s.ctx.Done():
+				case <-fctx.Done():
 					return
 				case w := <-q:
+					if fctx.Err() != nil {
+						return
+					}
 					w()
 				}
 			}
-		}()
+		})
 	}
 	s.mu.Unlock()
 	select {
 	case q <- work:
-	case <-s.ctx.Done():
+	case <-fctx.Done():
 	}
 }
 
 func (s *session) provision(shipID, name string) {
-	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(s.fleetCtx, time.Minute)
 	t, err := s.cfg.kube.createShip(ctx, shipID, name)
 	cancel()
+	if s.fleetCtx.Err() != nil {
+		return
+	}
 	if err != nil {
 		s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipFailed, detail: err.Error()})
 		s.send(map[string]any{"type": "provisioned", "shipId": shipID, "ok": false, "error": truncate(err.Error())})
@@ -381,9 +450,12 @@ func (s *session) destroy(shipID, name string) {
 	}
 	log.Infof("ship %s sunk", name)
 	s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipSinking})
-	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(s.fleetCtx, time.Minute)
 	err := s.cfg.kube.sinkShip(ctx, shipID, name)
 	cancel()
+	if s.fleetCtx.Err() != nil {
+		return
+	}
 	if err != nil {
 		s.cfg.emit(shipEvent{id: shipID, name: name, phase: shipFailed, detail: "sinking: " + err.Error()})
 		s.send(map[string]any{"type": "destroyed", "shipId": shipID, "ok": false, "error": truncate(err.Error())})
@@ -399,11 +471,11 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 	if old := s.ships[shipID]; old != nil {
 		old.cancel()
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := context.WithCancel(s.fleetCtx)
 	s.ships[shipID] = &ship{id: shipID, target: t, cancel: cancel}
 	s.mu.Unlock()
 
-	go func() {
+	s.fleetWG.Go(func() {
 		var last *bool
 		lastDetail := ""
 		ticker := time.NewTicker(s.every)
@@ -437,7 +509,7 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 }
 
 func (s *session) shipTarget(shipID string) (shipTarget, bool) {
@@ -449,28 +521,34 @@ func (s *session) shipTarget(shipID string) (shipTarget, bool) {
 	return shipTarget{}, false
 }
 
-func (s *session) probe(m inbound) {
+func (s *session) probe(fctx context.Context, m inbound) {
 	t, ok := s.shipTarget(m.ShipID)
 	if !ok {
 		s.send(map[string]any{"type": "probeResult", "reqId": m.ReqID, "ok": false, "output": "unknown ship"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(fctx, 15*time.Second)
 	defer cancel()
 	out, healthy := s.cfg.kube.describe(ctx, t)
+	if fctx.Err() != nil {
+		return
+	}
 	s.send(map[string]any{"type": "probeResult", "reqId": m.ReqID, "ok": healthy, "output": out})
 }
 
 // mine hands a challenge to the ship's miner sidecar and relays its answer.
-func (s *session) mine(m inbound) {
+func (s *session) mine(fctx context.Context, m inbound) {
 	t, ok := s.shipTarget(m.ShipID)
 	if !ok {
 		return
 	}
 	// The backend drops unanswered challenges after a minute.
-	ctx, cancel := context.WithTimeout(s.ctx, 65*time.Second)
+	ctx, cancel := context.WithTimeout(fctx, 65*time.Second)
 	defer cancel()
 	nonce, err := s.cfg.kube.solve(ctx, t, m.Seed, m.Difficulty)
+	if fctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		log.Infof("[%s] miner: %v", t, err)
 		return

@@ -149,6 +149,8 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s := d.ships[msg.id]; s != nil {
 			s.mined++
 		}
+	case fleetClearedEvent:
+		clear(d.ships)
 	case doneMsg:
 		d.err = msg.err
 		if d.err == nil || d.stopping {
@@ -271,7 +273,7 @@ func (d *dashboard) connBadge() string {
 	case connRetrying:
 		return d.st.warn.Render("↻ reconnecting")
 	case connEnded:
-		return d.st.faint.Render("■ game over")
+		return d.st.faint.Render("■ ended")
 	}
 	return d.st.warn.Render("◌ connecting")
 }
@@ -295,7 +297,7 @@ func (d *dashboard) shipsBox(w int) string {
 		lines = append(lines, d.shipLine(s, inner))
 	}
 	if len(lines) == 0 {
-		lines = append(lines, pad(d.st.faint.Render("No ships yet: the game assigns them once both fleets are deployed."), inner))
+		lines = append(lines, pad(d.st.faint.Render("No active ships: waiting for a fleet to be deployed."), inner))
 	}
 	return heading + "\n" + d.st.box.Render(strings.Join(lines, "\n"))
 }

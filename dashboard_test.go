@@ -155,3 +155,21 @@ func TestDashboardKeepsAFailureOnScreen(t *testing.T) {
 		t.Error("any key must quit after a failure")
 	}
 }
+
+func TestDashboardClearsShipsOnFleetCleared(t *testing.T) {
+	d, _ := testDashboard(t)
+	d.Update(connEvent{connConnected, "wss://example.test/tunnel"})
+	d.Update(shipEvent{id: "a", name: "faf-g1-0-carrier", phase: shipMining, label: "Carrier", length: 5})
+	d.Update(logMsg{text: "fleet wiped; ready for the next game"})
+	d.Update(fleetClearedEvent{})
+
+	if len(d.ships) != 0 {
+		t.Errorf("ships = %d, want 0", len(d.ships))
+	}
+	view := ansi.Strip(d.render())
+	for _, want := range []string{"● connected", "No active ships", "fleet wiped; ready for the next game"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view lacks %q:\n%s", want, view)
+		}
+	}
+}
