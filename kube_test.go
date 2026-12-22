@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -113,14 +112,14 @@ func testKube(t *testing.T, f *fakeAPI, picks ...string) *kube {
 	for _, p := range picks {
 		k.chosen = append(k.chosen, workload{namespace: "shop", name: p})
 	}
-	k.loadAssignments(context.Background())
+	k.loadAssignments(t.Context())
 	return k
 }
 
 func TestAttachedShipLifecycle(t *testing.T) {
 	f := newFakeAPI("web")
 	k := testKube(t, f, "web")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	target, err := k.createShip(ctx, "ship-a", "faf-x-0-carrier")
 	if err != nil {
@@ -175,17 +174,15 @@ func TestConcurrentShipsGetDistinctWorkloads(t *testing.T) {
 	targets := make(chan string, 5)
 	var wg sync.WaitGroup
 	for i := range 5 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ship := string(rune('1' + i))
-			tgt, err := k.createShip(context.Background(), "ship-"+ship, "faf-x-"+ship)
+			tgt, err := k.createShip(t.Context(), "ship-"+ship, "faf-x-"+ship)
 			if err != nil {
 				t.Error(err)
 				return
 			}
 			targets <- tgt.String()
-		}()
+		})
 	}
 	wg.Wait()
 	close(targets)
@@ -204,7 +201,7 @@ func TestConcurrentShipsGetDistinctWorkloads(t *testing.T) {
 func TestVanishedWorkloadIsSkippedAndTheRestRestored(t *testing.T) {
 	f := newFakeAPI("a", "b")
 	k := testKube(t, f, "gone", "a", "b")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for _, ship := range []string{"ship-1", "ship-2"} {
 		if _, err := k.createShip(ctx, ship, ship); err != nil {
@@ -229,7 +226,7 @@ func TestRestoreCoversEarlierRunsPicks(t *testing.T) {
 	f.deployments["old"].replicas = 0
 	k := testKube(t, f, "new") // this run picked something else
 
-	if err := k.removeFleet(context.Background()); err != nil {
+	if err := k.removeFleet(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if old := f.deployments["old"]; old.replicas != 2 || len(old.annotations) != 0 {
@@ -242,7 +239,7 @@ func TestOtherFleetsWorkloadIsNotTaken(t *testing.T) {
 	f.deployments["theirs"].annotations = map[string]string{annFleet: "faf-9999", annShipID: "their-ship"}
 	k := testKube(t, f, "theirs", "mine")
 
-	tgt, err := k.createShip(context.Background(), "ship-1", "ship-1")
+	tgt, err := k.createShip(t.Context(), "ship-1", "ship-1")
 	if err != nil || tgt.name != "mine" {
 		t.Fatalf("createShip = %v, %v; want shop/mine", tgt, err)
 	}
@@ -252,8 +249,7 @@ func TestOtherFleetsWorkloadIsNotTaken(t *testing.T) {
 }
 
 func TestShipWorkRunsInOrder(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	s := &session{queues: map[string]chan func(){}, ctx: ctx}
 	var mu sync.Mutex
 	var order []string
