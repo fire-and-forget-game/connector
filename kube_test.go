@@ -165,6 +165,15 @@ func TestAttachedShipLifecycle(t *testing.T) {
 	if release := f.writes[len(f.writes)-1]; strings.Contains(release, "faf-miner") || len(web.annotations) != 0 {
 		t.Errorf("restore must release the sidecar and annotations: %s / %v", release, web.annotations)
 	}
+
+	// A second round on the same connector can reuse the restored workload for a new ship ID.
+	target2, err := k.createShip(ctx, "ship-round-2", "faf-y-0-carrier")
+	if err != nil {
+		t.Fatalf("second round createShip failed: %v", err)
+	}
+	if target2.String() != "shop/web" || web.annotations[annShipID] != "ship-round-2" {
+		t.Errorf("second round target=%v annotations=%v", target2, web.annotations)
+	}
 }
 
 func TestConcurrentShipsGetDistinctWorkloads(t *testing.T) {
@@ -252,9 +261,8 @@ func TestOtherFleetsWorkloadIsNotTaken(t *testing.T) {
 }
 
 func TestShipWorkRunsInOrder(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s := &session{queues: map[string]chan func(){}, ctx: ctx}
+	ctx := t.Context()
+	s := &session{queues: map[string]chan func(){}, ctx: ctx, fleetCtx: ctx}
 	var mu sync.Mutex
 	var order []string
 	done := make(chan struct{})

@@ -444,23 +444,30 @@ func (k *kube) restore(ctx context.Context, d deployment) error {
 // Deployments deleted. One workload failing does not stop the others, and
 // doing it twice is harmless.
 func (k *kube) removeFleet(ctx context.Context) error {
+	var err error
 	if len(k.chosen) > 0 {
-		return k.restoreAll(ctx)
-	}
-	var errs []error
-	var list struct {
-		Items []deployment `json:"items"`
-	}
-	base := "/apis/apps/v1/namespaces/" + shipNamespace + "/deployments"
-	if err := k.do(ctx, http.MethodGet, base+"?labelSelector="+url.QueryEscape(shipLabel), "", nil, &list); err != nil && !errors.Is(err, errNotFound) {
-		errs = append(errs, err)
-	}
-	for _, d := range list.Items {
-		if err := k.do(ctx, http.MethodDelete, base+"/"+d.Metadata.Name, "", nil, nil); err != nil && !errors.Is(err, errNotFound) {
-			errs = append(errs, err)
+		err = k.restoreAll(ctx)
+	} else {
+		var errs []error
+		var list struct {
+			Items []deployment `json:"items"`
 		}
+		base := "/apis/apps/v1/namespaces/" + shipNamespace + "/deployments"
+		if getErr := k.do(ctx, http.MethodGet, base+"?labelSelector="+url.QueryEscape(shipLabel), "", nil, &list); getErr != nil && !errors.Is(getErr, errNotFound) {
+			errs = append(errs, getErr)
+		}
+		for _, d := range list.Items {
+			if delErr := k.do(ctx, http.MethodDelete, base+"/"+d.Metadata.Name, "", nil, nil); delErr != nil && !errors.Is(delErr, errNotFound) {
+				errs = append(errs, delErr)
+			}
+		}
+		err = errors.Join(errs...)
 	}
-	return errors.Join(errs...)
+	k.mu.Lock()
+	clear(k.assigned)
+	clear(k.unusable)
+	k.mu.Unlock()
+	return err
 }
 
 // restoreAll restores every workload this fleet changed: the current picks and
