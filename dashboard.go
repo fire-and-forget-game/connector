@@ -7,9 +7,11 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -187,15 +189,9 @@ func (d *dashboard) updateShip(e shipEvent) {
 		d.ships[e.id] = s
 	}
 	s.phase, s.detail = e.phase, e.detail
-	if e.name != "" {
-		s.name = e.name
-	}
-	if e.target != "" {
-		s.target = e.target
-	}
-	if e.label != "" {
-		s.label = e.label
-	}
+	s.name = cmp.Or(e.name, s.name)
+	s.target = cmp.Or(e.target, s.target)
+	s.label = cmp.Or(e.label, s.label)
 	if e.length > 0 {
 		s.length = e.length
 	}
@@ -206,12 +202,7 @@ func (d *dashboard) updateShip(e shipEvent) {
 
 // sortedShips orders the ships as the fleet does: by slot, which leads their names.
 func (d *dashboard) sortedShips() []*shipRow {
-	rows := make([]*shipRow, 0, len(d.ships))
-	for _, s := range d.ships {
-		rows = append(rows, s)
-	}
-	slices.SortFunc(rows, func(a, b *shipRow) int { return strings.Compare(a.name, b.name) })
-	return rows
+	return slices.SortedFunc(maps.Values(d.ships), func(a, b *shipRow) int { return strings.Compare(a.name, b.name) })
 }
 
 // ---------------------------------------------------------------------------
@@ -304,10 +295,7 @@ func (d *dashboard) shipsBox(w int) string {
 // how many challenges it solved.
 func (d *dashboard) shipLine(s *shipRow, width int) string {
 	symbol, state, style := d.phaseLook(s.phase)
-	label := s.label
-	if label == "" {
-		label = displayName(s.name)
-	}
+	label := cmp.Or(s.label, displayName(s.name))
 	name := d.st.bold.Render(label)
 	if s.phase == shipSunk {
 		name = d.st.faint.Strikethrough(true).Render(label)
@@ -350,12 +338,8 @@ func (d *dashboard) phaseLook(p shipPhase) (symbol, state string, style lipgloss
 
 // stuck is true for pod problems that do not fix themselves by waiting.
 func stuck(detail string) bool {
-	for _, reason := range []string{"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError", "InvalidImageName", "not scheduled"} {
-		if strings.HasPrefix(detail, reason) {
-			return true
-		}
-	}
-	return false
+	reasons := []string{"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError", "InvalidImageName", "not scheduled"}
+	return slices.ContainsFunc(reasons, func(reason string) bool { return strings.HasPrefix(detail, reason) })
 }
 
 // hull draws the ship one cell per square, hit cells red. The connector does

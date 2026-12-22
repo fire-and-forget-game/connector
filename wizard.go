@@ -135,12 +135,10 @@ func hasContainerRuntime() bool {
 	if os.Getenv("DOCKER_HOST") != "" {
 		return true
 	}
-	for _, t := range []string{"docker", "podman"} {
-		if _, err := exec.LookPath(t); err == nil {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc([]string{"docker", "podman"}, func(t string) bool {
+		_, err := exec.LookPath(t)
+		return err == nil
+	})
 }
 
 // ---------------------------------------------------------------------------
