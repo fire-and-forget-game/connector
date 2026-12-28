@@ -7,9 +7,11 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -187,15 +189,9 @@ func (d *dashboard) updateShip(e shipEvent) {
 		d.ships[e.id] = s
 	}
 	s.phase, s.detail = e.phase, e.detail
-	if e.name != "" {
-		s.name = e.name
-	}
-	if e.target != "" {
-		s.target = e.target
-	}
-	if e.label != "" {
-		s.label = e.label
-	}
+	s.name = cmp.Or(e.name, s.name)
+	s.target = cmp.Or(e.target, s.target)
+	s.label = cmp.Or(e.label, s.label)
 	if e.length > 0 {
 		s.length = e.length
 	}
@@ -206,12 +202,9 @@ func (d *dashboard) updateShip(e shipEvent) {
 
 // sortedShips orders the ships as the fleet does: by slot, which leads their names.
 func (d *dashboard) sortedShips() []*shipRow {
-	rows := make([]*shipRow, 0, len(d.ships))
-	for _, s := range d.ships {
-		rows = append(rows, s)
-	}
-	slices.SortFunc(rows, func(a, b *shipRow) int { return strings.Compare(a.name, b.name) })
-	return rows
+	return slices.SortedFunc(maps.Values(d.ships), func(a, b *shipRow) int {
+		return cmp.Compare(a.name, b.name)
+	})
 }
 
 // ---------------------------------------------------------------------------

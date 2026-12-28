@@ -47,10 +47,12 @@ func TestDashboardShips(t *testing.T) {
 			t.Errorf("view lacks %q:\n%s", want, view)
 		}
 	}
-	for i, line := range strings.Split(view, "\n") {
+	i := 0
+	for line := range strings.SplitSeq(view, "\n") {
 		if w := ansi.StringWidth(line); w > 100 {
 			t.Errorf("line %d is %d cells wide, the terminal 100: %q", i, w, line)
 		}
+		i++
 	}
 }
 
