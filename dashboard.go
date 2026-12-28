@@ -202,7 +202,9 @@ func (d *dashboard) updateShip(e shipEvent) {
 
 // sortedShips orders the ships as the fleet does: by slot, which leads their names.
 func (d *dashboard) sortedShips() []*shipRow {
-	return slices.SortedFunc(maps.Values(d.ships), func(a, b *shipRow) int { return strings.Compare(a.name, b.name) })
+	return slices.SortedFunc(maps.Values(d.ships), func(a, b *shipRow) int {
+		return cmp.Compare(a.name, b.name)
+	})
 }
 
 // ---------------------------------------------------------------------------

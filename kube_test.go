@@ -54,6 +54,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.writes = append(f.writes, r.Method+" "+path+"?"+r.URL.RawQuery+" "+string(body))
 	}
 	const deployments = "/apis/apps/v1/namespaces/shop/deployments/"
+	rest, isDeployment := strings.CutPrefix(path, deployments)
 	switch {
 	case path == "/apis/apps/v1/deployments":
 		var items []any
@@ -61,8 +62,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			items = append(items, f.json(name, d))
 		}
 		json.NewEncoder(w).Encode(map[string]any{"items": items})
-	case strings.HasPrefix(path, deployments):
-		name, sub, _ := strings.Cut(strings.TrimPrefix(path, deployments), "/")
+	case isDeployment:
+		name, sub, _ := strings.Cut(rest, "/")
 		d := f.deployments[name]
 		if d == nil {
 			http.NotFound(w, r)
@@ -249,8 +250,7 @@ func TestOtherFleetsWorkloadIsNotTaken(t *testing.T) {
 }
 
 func TestShipWorkRunsInOrder(t *testing.T) {
-	ctx := t.Context()
-	s := &session{queues: map[string]chan func(){}, ctx: ctx}
+	s := &session{queues: map[string]chan func(){}, ctx: t.Context()}
 	var mu sync.Mutex
 	var order []string
 	done := make(chan struct{})
@@ -311,5 +311,22 @@ func TestMinerProblem(t *testing.T) {
 	unscheduled := parse(`{"conditions":[{"type":"PodScheduled","status":"False","message":"0/1 nodes are available: insufficient cpu"}]}`)
 	if got := unscheduled.minerProblem(); got != "not scheduled: 0/1 nodes are available: insufficient cpu" {
 		t.Errorf("unscheduled: %q", got)
+	}
+}
+
+func TestDesiredReplicas(t *testing.T) {
+	for _, tc := range []struct {
+		replicas *int
+		want     int
+	}{
+		{nil, 1},
+		{new(0), 0},
+		{new(3), 3},
+	} {
+		var d deployment
+		d.Spec.Replicas = tc.replicas
+		if got := d.desiredReplicas(); got != tc.want {
+			t.Errorf("desiredReplicas() = %d, want %d", got, tc.want)
+		}
 	}
 }

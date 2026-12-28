@@ -313,8 +313,9 @@ var toolLevel = regexp.MustCompile(`^(ERRO|FATA)\[\d+\]\s*`)
 func toolError(out string, err error) string {
 	var msgs []string
 	for line := range strings.SplitSeq(ansi.Strip(out), "\n") {
-		if loc := toolLevel.FindStringIndex(strings.TrimSpace(line)); loc != nil {
-			msgs = append(msgs, strings.TrimSpace(line)[loc[1]:])
+		line = strings.TrimSpace(line)
+		if loc := toolLevel.FindStringIndex(line); loc != nil {
+			msgs = append(msgs, line[loc[1]:])
 		}
 	}
 	if len(msgs) == 0 {
@@ -351,9 +352,9 @@ func run(ctx context.Context, timeout time.Duration, name string, args ...string
 }
 
 func lastLine(out string, err error) string {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	l := lines[len(lines)-1]
-	if strings.TrimSpace(l) == "" && err != nil {
+	out = strings.TrimSpace(out)
+	l := out[strings.LastIndexByte(out, '\n')+1:]
+	if l == "" && err != nil {
 		l = err.Error()
 	}
 	return truncate(l)

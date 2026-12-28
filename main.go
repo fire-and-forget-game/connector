@@ -405,7 +405,7 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 	go func() {
 		var last *bool
 		lastDetail := ""
-		tick := time.Tick(s.every)
+		ticks := time.Tick(s.every)
 		for {
 			rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
 			ready, detail := s.cfg.kube.shipReady(rctx, t)
@@ -432,7 +432,7 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-tick:
+			case <-ticks:
 			}
 		}
 	}()

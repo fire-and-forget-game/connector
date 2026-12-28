@@ -177,6 +177,14 @@ type deployment struct {
 	} `json:"status"`
 }
 
+// Kubernetes defaults an omitted replica count to one. An explicit zero must survive restore.
+func (d deployment) desiredReplicas() int {
+	if d.Spec.Replicas == nil {
+		return 1
+	}
+	return *d.Spec.Replicas
+}
+
 func (d deployment) target(attached bool) shipTarget {
 	keys := slices.Sorted(maps.Keys(d.Spec.Selector.MatchLabels))
 	parts := make([]string, len(keys))
@@ -225,7 +233,7 @@ func (k *kube) reserve(shipID string) (string, bool, error) {
 		return key, false, nil
 	}
 	taken := map[string]bool{}
-	for _, key := range k.assigned {
+	for key := range maps.Values(k.assigned) {
 		taken[key] = true
 	}
 	for _, w := range k.chosen {
@@ -408,10 +416,7 @@ func (k *kube) sinkShip(ctx context.Context, shipID, name string) error {
 	}
 	replicas := d.Metadata.Annotations[annReplicas]
 	if replicas == "" {
-		replicas = "1"
-		if d.Spec.Replicas != nil {
-			replicas = strconv.Itoa(*d.Spec.Replicas)
-		}
+		replicas = strconv.Itoa(d.desiredReplicas())
 	}
 	if err := k.applyShip(ctx, d, shipID, replicas); err != nil {
 		return err
@@ -483,7 +488,7 @@ func (k *kube) restoreAll(ctx context.Context) error {
 		}
 	}
 	var errs []error
-	for key := range keys {
+	for key := range maps.Keys(keys) {
 		ns, name := splitKey(key)
 		d, err := k.getDeployment(ctx, ns, name)
 		if errors.Is(err, errNotFound) {
@@ -613,7 +618,7 @@ func (k *kube) solve(ctx context.Context, t shipTarget, seed string, difficulty 
 		return "", err
 	}
 	i := slices.IndexFunc(pods, pod.minerReady)
-	if i < 0 {
+	if i < 0 || pods[i].Metadata.Name == "" {
 		return "", fmt.Errorf("no ready miner in %s", t)
 	}
 	var out struct{ Nonce string }
