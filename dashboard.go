@@ -297,10 +297,7 @@ func (d *dashboard) shipsBox(w int) string {
 // how many challenges it solved.
 func (d *dashboard) shipLine(s *shipRow, width int) string {
 	symbol, state, style := d.phaseLook(s.phase)
-	label := s.label
-	if label == "" {
-		label = displayName(s.name)
-	}
+	label := cmp.Or(s.label, displayName(s.name))
 	name := d.st.bold.Render(label)
 	if s.phase == shipSunk {
 		name = d.st.faint.Strikethrough(true).Render(label)
@@ -343,12 +340,8 @@ func (d *dashboard) phaseLook(p shipPhase) (symbol, state string, style lipgloss
 
 // stuck is true for pod problems that do not fix themselves by waiting.
 func stuck(detail string) bool {
-	for _, reason := range []string{"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError", "InvalidImageName", "not scheduled"} {
-		if strings.HasPrefix(detail, reason) {
-			return true
-		}
-	}
-	return false
+	reasons := []string{"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError", "InvalidImageName", "not scheduled"}
+	return slices.ContainsFunc(reasons, func(reason string) bool { return strings.HasPrefix(detail, reason) })
 }
 
 // hull draws the ship one cell per square, hit cells red. The connector does
