@@ -612,18 +612,12 @@ func (k *kube) solve(ctx context.Context, t shipTarget, seed string, difficulty 
 	if err != nil {
 		return "", err
 	}
-	var name string
-	for _, p := range pods {
-		if p.minerReady() {
-			name = p.Metadata.Name
-			break
-		}
-	}
-	if name == "" {
+	i := slices.IndexFunc(pods, pod.minerReady)
+	if i < 0 {
 		return "", fmt.Errorf("no ready miner in %s", t)
 	}
 	var out struct{ Nonce string }
-	path := fmt.Sprintf("/api/v1/namespaces/%s/pods/%s:%d/proxy/solve", t.namespace, name, minerPort)
+	path := fmt.Sprintf("/api/v1/namespaces/%s/pods/%s:%d/proxy/solve", t.namespace, pods[i].Metadata.Name, minerPort)
 	if err := k.do(ctx, http.MethodPost, path, "application/json",
 		map[string]any{"seed": seed, "difficulty": difficulty}, &out); err != nil {
 		return "", err

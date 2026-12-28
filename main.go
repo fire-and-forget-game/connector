@@ -193,8 +193,7 @@ func runAgent(ctx context.Context, c config) {
 		if ctx.Err() != nil {
 			break
 		}
-		var fatal *fatalError
-		if errors.As(err, &fatal) {
+		if fatal, ok := errors.AsType[*fatalError](err); ok {
 			log.Errorf("the backend ended this fleet: %v", fatal)
 			c.emit(connEvent{connEnded, fatal.Error()})
 			return
@@ -406,8 +405,7 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 	go func() {
 		var last *bool
 		lastDetail := ""
-		ticker := time.NewTicker(s.every)
-		defer ticker.Stop()
+		tick := time.Tick(s.every)
 		for {
 			rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
 			ready, detail := s.cfg.kube.shipReady(rctx, t)
@@ -434,7 +432,7 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-tick:
 			}
 		}
 	}()
