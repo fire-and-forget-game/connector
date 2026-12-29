@@ -9,7 +9,7 @@ const (
 	connConnecting connState = iota
 	connConnected
 	connRetrying
-	// connEnded: the backend ended the fleet (the game is over).
+	// connEnded: the backend terminated the session (shutdown or expired token).
 	connEnded
 )
 
@@ -54,6 +54,10 @@ type damageEvent struct {
 
 // minedEvent: the ship's miner solved a challenge, which earns tokens.
 type minedEvent struct{ id string }
+
+// fleetClearedEvent: a game ended and its ships were wiped; the connector stays
+// connected and ready for the next game.
+type fleetClearedEvent struct{}
 
 func (c config) emit(e any) {
 	if c.notify != nil {

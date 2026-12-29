@@ -36,7 +36,7 @@ Without a terminal, or with `--plain`, it only logs and needs the flags. Set `FA
 faf-connector --plain --server … --context <ctx> --ships shop/web,shop/worker
 ```
 
-When the game ends the backend retires the pairing code, and the connector deletes the cluster it made or restores the workloads it borrowed. Ctrl-C does the same (`--keep` keeps everything), and running the command again with the same code resumes a fleet whose game is still active.
+When a game ends the connector wipes its fleet (deleting miner Deployments or restoring borrowed workloads) and stays connected, ready for the next game. Press `q` or Ctrl-C when you are done to delete the cluster it made or restore your workloads (`--keep` keeps everything), and running the command again with the same code resumes an active fleet.
 
 ### New cluster: k3d or EKS
 
