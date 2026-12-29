@@ -13,6 +13,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -64,13 +65,7 @@ func (o localOptions) existingTarget() []string {
 
 // clusterLabel names the existing cluster in messages.
 func (o localOptions) clusterLabel() string {
-	if o.kubeContext != "" {
-		return o.kubeContext
-	}
-	if o.kubeconfig != "" {
-		return o.kubeconfig
-	}
-	return "your current kubectl context"
+	return cmp.Or(o.kubeContext, o.kubeconfig, "your current kubectl context")
 }
 
 // fleetName is the fleet's cluster and dock name. The same token always maps
@@ -317,9 +312,10 @@ var toolLevel = regexp.MustCompile(`^(ERRO|FATA)\[\d+\]\s*`)
 // before the summary), or else its last line.
 func toolError(out string, err error) string {
 	var msgs []string
-	for _, line := range strings.Split(ansi.Strip(out), "\n") {
-		if loc := toolLevel.FindStringIndex(strings.TrimSpace(line)); loc != nil {
-			msgs = append(msgs, strings.TrimSpace(line)[loc[1]:])
+	for line := range strings.SplitSeq(ansi.Strip(out), "\n") {
+		line = strings.TrimSpace(line)
+		if loc := toolLevel.FindStringIndex(line); loc != nil {
+			msgs = append(msgs, line[loc[1]:])
 		}
 	}
 	if len(msgs) == 0 {
@@ -340,8 +336,8 @@ func setupToolEnv() {
 			os.Setenv("DOCKER_HOST", "unix://"+sock)
 		}
 	}
-	if h := os.Getenv("DOCKER_HOST"); os.Getenv("DOCKER_SOCK") == "" && strings.HasPrefix(h, "unix://") {
-		os.Setenv("DOCKER_SOCK", strings.TrimPrefix(h, "unix://"))
+	if sock, ok := strings.CutPrefix(os.Getenv("DOCKER_HOST"), "unix://"); ok && os.Getenv("DOCKER_SOCK") == "" {
+		os.Setenv("DOCKER_SOCK", sock)
 	}
 }
 
@@ -356,9 +352,9 @@ func run(ctx context.Context, timeout time.Duration, name string, args ...string
 }
 
 func lastLine(out string, err error) string {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	l := lines[len(lines)-1]
-	if strings.TrimSpace(l) == "" && err != nil {
+	out = strings.TrimSpace(out)
+	l := out[strings.LastIndexByte(out, '\n')+1:]
+	if l == "" && err != nil {
 		l = err.Error()
 	}
 	return truncate(l)

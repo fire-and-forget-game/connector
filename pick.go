@@ -5,6 +5,7 @@ package main
 // scales a sunk one to 0 and restores everything after the game.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,13 +47,9 @@ func listWorkloads(ctx context.Context, target []string) ([]workload, error) {
 		if systemNamespaces[ns] || ns == shipNamespace || len(d.Spec.Selector.MatchLabels) == 0 {
 			continue
 		}
-		replicas := 1
-		if d.Spec.Replicas != nil {
-			replicas = *d.Spec.Replicas
-		}
-		ws = append(ws, workload{namespace: ns, name: d.Metadata.Name, replicas: replicas, fleet: d.Metadata.Annotations[annFleet]})
+		ws = append(ws, workload{namespace: ns, name: d.Metadata.Name, replicas: d.desiredReplicas(), fleet: d.Metadata.Annotations[annFleet]})
 	}
-	slices.SortFunc(ws, func(a, b workload) int { return strings.Compare(a.String(), b.String()) })
+	slices.SortFunc(ws, func(a, b workload) int { return cmp.Compare(a.String(), b.String()) })
 	return ws, nil
 }
 
@@ -78,16 +75,16 @@ func resolveShips(ctx context.Context, target []string, fleet, picks string) ([]
 	for _, w := range all {
 		byName[w.String()] = w
 	}
-	return resolvePicks(strings.Split(picks, ","), byName, fleet)
+	return resolvePicks(picks, byName, fleet)
 }
 
 // usableBy is false for a workload another fleet is using right now: taking
 // it over would leave that fleet unable to sink or restore it.
 func (w workload) usableBy(fleet string) bool { return w.fleet == "" || w.fleet == fleet }
 
-func resolvePicks(names []string, byName map[string]workload, fleet string) ([]workload, error) {
+func resolvePicks(names string, byName map[string]workload, fleet string) ([]workload, error) {
 	var picked []workload
-	for _, n := range names {
+	for n := range strings.SplitSeq(names, ",") {
 		n = strings.TrimSpace(n)
 		if n == "" {
 			continue

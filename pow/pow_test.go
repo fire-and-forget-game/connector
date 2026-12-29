@@ -7,7 +7,7 @@ import (
 )
 
 func TestSolve(t *testing.T) {
-	nonce := Solve(context.Background(), "abc", 12)
+	nonce := Solve(t.Context(), "abc", 12)
 	sum := sha256.Sum256([]byte("abc:" + nonce))
 	if leadingZeroBits(sum[:]) < 12 {
 		t.Fatalf("nonce %s does not meet difficulty", nonce)
@@ -15,7 +15,7 @@ func TestSolve(t *testing.T) {
 }
 
 func TestSolveCancelled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if n := Solve(ctx, "abc", 64); n != "" {
 		t.Fatalf("expected no nonce after cancel, got %s", n)

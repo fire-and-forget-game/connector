@@ -24,14 +24,14 @@ func TestWithRegion(t *testing.T) {
 
 func TestResolvePicks(t *testing.T) {
 	byName := map[string]workload{"shop/web": {namespace: "shop", name: "web", replicas: 3}}
-	if got, err := resolvePicks([]string{" shop/web "}, byName, "faf-1234"); err != nil || len(got) != 1 {
+	if got, err := resolvePicks(", shop/web ,,", byName, "faf-1234"); err != nil || len(got) != 1 {
 		t.Fatalf("resolvePicks = %v, %v", got, err)
 	}
-	if _, err := resolvePicks([]string{"shop/nope"}, byName, "faf-1234"); err == nil {
+	if _, err := resolvePicks("shop/nope", byName, "faf-1234"); err == nil {
 		t.Error("unknown deployment accepted")
 	}
 	byName["shop/theirs"] = workload{namespace: "shop", name: "theirs", fleet: "faf-9999"}
-	if _, err := resolvePicks([]string{"shop/theirs"}, byName, "faf-1234"); err == nil {
+	if _, err := resolvePicks("shop/theirs", byName, "faf-1234"); err == nil {
 		t.Error("another fleet's ship accepted")
 	}
 }

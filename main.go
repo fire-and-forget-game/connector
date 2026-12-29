@@ -478,8 +478,7 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 	s.fleetWG.Go(func() {
 		var last *bool
 		lastDetail := ""
-		ticker := time.NewTicker(s.every)
-		defer ticker.Stop()
+		ticks := time.Tick(s.every)
 		for {
 			rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
 			ready, detail := s.cfg.kube.shipReady(rctx, t)
@@ -506,7 +505,7 @@ func (s *session) watchShip(shipID string, t shipTarget) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-ticks:
 			}
 		}
 	})
