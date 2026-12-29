@@ -44,7 +44,13 @@ The connector creates a cluster named after the token: k3d by default, or with `
 
 ### Existing cluster
 
-With `--context` or `--kubeconfig` the connector lists your Deployments (system namespaces are skipped) and you pick which become ships, or pass `--ships namespace/name,…`. Each picked Deployment:
+With `--context` or `--kubeconfig`, the wizard lists namespaces and their available Deployment counts. Use Space to select namespaces and Enter to continue, then select individual Deployments in those namespaces. Both lists disable bulk selection. A new fleet starts with nothing selected. When resuming, the wizard preselects the fleet’s namespaces and Deployments.
+
+The picker skips Kubernetes system namespaces, the connector’s `faf` namespace and Deployments used by other fleets. Other namespaces may contain critical infrastructure. Review the cluster and Deployment names before confirming.
+
+Pass `--ships namespace/name,…` to skip both selection steps. Without a terminal or with `--plain`, the connector uses `--ships` without prompting.
+
+Each picked Deployment:
 
 - gets the `faf-miner` sidecar when a ship is assigned to it (a rolling restart; the miner listens on port 47800),
 - is scaled to 0 when its ship sinks,

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -187,7 +188,7 @@ func setupExisting(o *localOptions, fleet string) error {
 	}
 
 	if o.ships != "" {
-		return nil
+		return confirmShips(o.clusterLabel(), strings.Split(o.ships, ","))
 	}
 	var all []workload
 	err := spinner.New().
@@ -205,8 +206,32 @@ func setupExisting(o *localOptions, fleet string) error {
 	if err != nil {
 		return err
 	}
+	if err := confirmShips(o.clusterLabel(), picks); err != nil {
+		return err
+	}
 	o.ships = strings.Join(picks, ",")
 	return nil
+}
+
+func confirmShips(cluster string, picks []string) error {
+	var confirmed bool
+	err := runForm(huh.NewGroup(shipConfirmation(cluster, picks, &confirmed)))
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		return huh.ErrUserAborted
+	}
+	return nil
+}
+
+func shipConfirmation(cluster string, picks []string, confirmed *bool) *huh.Confirm {
+	return huh.NewConfirm().
+		Title("Use these deployments as ships in " + cluster + "?").
+		Description("Adding the miner triggers a rolling restart. Each deployment scales to zero if its ship sinks.\n\n  " + strings.Join(picks, "\n  ")).
+		Affirmative("Use as ships").
+		Negative("Cancel").
+		Value(confirmed)
 }
 
 func defaultKubeconfig() string {
@@ -241,48 +266,83 @@ func kubeContexts(target []string) ([]string, string, error) {
 	return contexts, strings.TrimSpace(current), nil
 }
 
-// pickShips asks which of the cluster's Deployments become ships. Those this
-// fleet used before are picked already, so a restart only needs Enter.
-func pickShips(all []workload, fleet, cluster string) ([]string, error) {
-	var opts []huh.Option[string]
-	hidden := 0
+func namespaceChoices(all []workload, fleet string) (map[string][]workload, []string) {
+	byNamespace := make(map[string][]workload)
+	var selected []string
 	for _, w := range all {
 		if !w.usableBy(fleet) {
-			hidden++
 			continue
 		}
+		byNamespace[w.namespace] = append(byNamespace[w.namespace], w)
+	}
+	for _, ns := range slices.Sorted(maps.Keys(byNamespace)) {
+		if len(previousPicks(byNamespace[ns], fleet)) > 0 {
+			selected = append(selected, ns)
+		}
+	}
+	return byNamespace, selected
+}
+
+func pickShips(all []workload, fleet, cluster string) ([]string, error) {
+	byNamespace, namespaces := namespaceChoices(all, fleet)
+	if len(byNamespace) == 0 {
+		if len(all) > 0 {
+			return nil, fmt.Errorf("every deployment in %s is in use by another fleet", cluster)
+		}
+		return nil, fmt.Errorf("no deployments in %s to turn into ships (system namespaces are skipped)", cluster)
+	}
+	var nsOpts []huh.Option[string]
+	for _, ns := range slices.Sorted(maps.Keys(byNamespace)) {
+		count := len(byNamespace[ns])
+		label := fmt.Sprintf("%d deployments", count)
+		if count == 1 {
+			label = "1 deployment"
+		}
+		nsOpts = append(nsOpts, huh.NewOption(fmt.Sprintf("%-40s %s", ns, label), ns))
+	}
+	nsPicker := shipPicker("Which namespaces contain your ships?", nsOpts,
+		"Choose namespaces with Space, then press Enter to pick deployments. Avoid cluster infrastructure.\n"+
+			"Counts exclude deployments used by other fleets.", &namespaces)
+	if err := runForm(huh.NewGroup(nsPicker)); err != nil {
+		return nil, err
+	}
+
+	var available []workload
+	for _, ns := range namespaces {
+		available = append(available, byNamespace[ns]...)
+	}
+	var opts []huh.Option[string]
+	for _, w := range available {
 		replicas := fmt.Sprintf("%d replicas", w.replicas)
 		if w.replicas == 1 {
 			replicas = "1 replica"
 		}
 		opts = append(opts, huh.NewOption(fmt.Sprintf("%-40s %s", w.String(), replicas), w.String()))
 	}
-	if len(opts) == 0 {
-		if hidden > 0 {
-			return nil, fmt.Errorf("every deployment in %s is in use by another fleet", cluster)
-		}
-		return nil, fmt.Errorf("no deployments in %s to turn into ships (system namespaces are skipped)", cluster)
-	}
 	desc := "Each one gets the faf-miner sidecar (a rolling restart), is scaled to 0 when its ship sinks,\n" +
 		"and is restored after the game. Pick at least as many as your fleet has ships."
-	if hidden > 0 {
-		desc += fmt.Sprintf("\n%d deployment(s) are hidden because another fleet uses them.", hidden)
-	}
-	picks := previousPicks(all, fleet)
-	err := runForm(huh.NewGroup(huh.NewMultiSelect[string]().
-		Title("Which deployments become ships?").
+	picks := previousPicks(available, fleet)
+	err := runForm(huh.NewGroup(shipPicker("Which deployments become ships?", opts, desc, &picks)))
+	return picks, err
+}
+
+func shipPicker(title string, opts []huh.Option[string], desc string, picks *[]string) *huh.MultiSelect[string] {
+	// A positive limit disables huh’s Ctrl+A shortcut. Allow every option
+	// individually so infrastructure deployments require an explicit pick.
+	return huh.NewMultiSelect[string]().
+		Title(title).
+		Limit(len(opts)).
 		Description(desc).
 		Options(opts...).
-		Value(&picks).
+		Value(picks).
 		Filterable(true).
-		Height(min(len(opts)+2, 16)).
+		Height(16).
 		Validate(func(p []string) error {
 			if len(p) == 0 {
 				return errors.New("pick at least one (space selects)")
 			}
 			return nil
-		})))
-	return picks, err
+		})
 }
 
 // ---------------------------------------------------------------------------
